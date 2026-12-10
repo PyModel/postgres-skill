@@ -1,7 +1,10 @@
 {
+  "$schema": "https://skills.sh/schemas/skills.sh.schema.json",
+  "notGrouped": "bottom",
   "groupings": [
     {
-      "name": "PostgreSQL Engineering (PG 15–19)",
+      "title": "PostgreSQL Engineering (PG 15–19)",
+      "description": "Evidence-driven PostgreSQL 15–19 engineering across building, optimizing, migrating, replication, and recovery.",
       "skills": [
         "postgres-best-practices"
       ]

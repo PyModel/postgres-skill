@@ -152,7 +152,10 @@ def check_packaging_and_assets():
     else:
         try:
             cfg = json.loads(cfg_path.read_text(encoding='utf-8'))
-            skills_listed = [s for g in cfg.get('groupings', []) for s in g.get('skills', [])]
+            groupings = cfg.get('groupings', [])
+            if not groupings or not all(isinstance(g.get('title'), str) and g['title'] for g in groupings):
+                errors.append('skills.sh.json groupings must each declare a non-empty "title"')
+            skills_listed = [s for g in groupings for s in g.get('skills', [])]
             if skills_listed != ['postgres-best-practices']:
                 errors.append(f'skills.sh.json must list ["postgres-best-practices"], got {skills_listed}')
         except json.JSONDecodeError as exc:
