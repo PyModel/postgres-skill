@@ -1,14 +1,5 @@
 #!/usr/bin/env python3
-"""Integrity & contract gate for PyModel/postgres-skill.
-
-Checks:
-1. Single-file length cap (<= 1000 lines for code/script/markdown files).
-2. SKILL.md frontmatter (name, description, version) & 100% reference index sync.
-3. No broken internal reference links or unindexed reference files.
-4. SQL contract: SET LOCAL only inside BEGIN..COMMIT or DO $$; CONCURRENTLY never
-   inside a transaction block.
-5. package.json, skills.sh.json, executable CLI bin, and banner asset presence.
-"""
+"""Structural lint for skill packaging, links, byte/line limits and SQL fence patterns."""
 import json
 import os
 import re
@@ -19,7 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SKILL_DIR = ROOT / 'skills' / 'postgres-best-practices'
 REFS_DIR = SKILL_DIR / 'references'
 MAX_LINES = 1000
-CHECK_EXTS = {'.py', '.sh', '.mjs', '.js', '.ts', '.md'}
+CHECK_EXTS = {'.py', '.sh', '.mjs', '.js', '.ts', '.md', '.go', '.sql'}
 SKIP_DIRS = {'.git', 'node_modules', '__pycache__', '.pytest_cache'}
 SQL_FENCE_RE = re.compile(r'```sql\n(.*?)```', re.S)
 REF_LINK_RE = re.compile(r'\b((?:references/)?[a-z0-9-]+\.md)\b')
@@ -53,6 +44,8 @@ def check_skill_and_references():
         fm = ''
     else:
         fm = fm_match.group(1)
+        if len(text[fm_match.end():].encode('utf-8')) > 24000:
+            errors.append('SKILL.md body exceeds the 24000-byte preload budget')
         if not re.search(r'^name:\s*postgres-best-practices\s*$', fm, re.M):
             errors.append('SKILL.md frontmatter must set name: postgres-best-practices')
         if not re.search(r'^description:\s*\S+', fm, re.M):
@@ -66,8 +59,12 @@ def check_skill_and_references():
     actual_refs = sorted(p.name for p in REFS_DIR.glob('*.md'))
     indexed = sorted(set(re.findall(r'references/([a-z0-9-]+\.md)', text)))
 
+    catalog = REFS_DIR / 'reference-index.md'
+    if catalog.is_file():
+        indexed = set(indexed) | set(REF_LINK_RE.findall(catalog.read_text()))
+
     for missing in sorted(set(actual_refs) - set(indexed)):
-        errors.append(f'UNINDEXED REFERENCE: references/{missing} not linked in SKILL.md')
+        errors.append(f'UNINDEXED REFERENCE: references/{missing} not indexed')
     for broken in sorted(set(indexed) - set(actual_refs)):
         errors.append(f'BROKEN SKILL.md LINK: references/{broken} does not exist')
 
@@ -174,7 +171,7 @@ def main():
             print(err, file=sys.stderr)
         return 1
     ref_count = len(list(REFS_DIR.glob('*.md')))
-    print(f'check_skill: OK ({ref_count} references, SQL contract, file lengths, CLI, skills.sh.json, banner)')
+    print(f'check_skill: OK ({ref_count} references, structural SQL lint, file lengths, CLI, skills.sh.json, banner)')
     return 0
 
 

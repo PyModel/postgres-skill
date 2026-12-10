@@ -27,13 +27,13 @@ function runCli(args, env = {}, cwd = ROOT) {
   }
 }
 
-test('list reports postgres-best-practices v2.3.0 with 58 references and --help prints skills.sh usage', () => {
+test('list reports postgres-best-practices metadata with the packaged references and --help prints skills.sh usage', () => {
   const res = runCli(['list', '--json']);
   assert.equal(res.status, 0, res.stderr);
   const meta = JSON.parse(res.stdout);
   assert.equal(meta.name, 'postgres-best-practices');
   assert.equal(meta.version, '2.3.0');
-  assert.equal(meta.refCount, 58);
+  assert.equal(meta.refCount, fs.readdirSync(path.join(ROOT, meta.path, 'references')).filter(f => f.endsWith('.md')).length);
 
   const help = runCli(['--help']);
   assert.equal(help.status, 0);
@@ -73,9 +73,10 @@ test('install, check, update, and uninstall lifecycle works with relative symlin
 
     const stale = runCli(['check', '-g'], { HOME: tmpHome });
     assert.equal(stale.status, 0);
-    assert.match(stale.stdout, /outdated\s+postgres-best-practices/);
+    assert.match(stale.stdout, /modified\s+postgres-best-practices/);
 
-    const upd = runCli(['update', '-g'], { HOME: tmpHome });
+    assert.notEqual(runCli(['update', '-g'], { HOME: tmpHome }).status, 0);
+    const upd = runCli(['update', '-g', '--replace'], { HOME: tmpHome });
     assert.equal(upd.status, 0, upd.stderr);
     assert.match(upd.stdout, /updated\s+postgres-best-practices/);
     assert.doesNotMatch(fs.readFileSync(installedMd, 'utf8'), /<!-- stale -->/);
@@ -99,6 +100,7 @@ test('install refuses to overwrite an existing real directory in an agent skills
 
     const res = runCli(['install', '-g', '-a', 'claude-code'], { HOME: tmpHome });
     assert.notEqual(res.status, 0);
+    assert.equal(fs.existsSync(path.join(tmpHome, '.agents/skills/postgres-best-practices')), false);
     assert.equal(fs.readFileSync(sentinel, 'utf8'), 'do-not-delete');
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
@@ -116,4 +118,134 @@ test('install --project writes ./.agents/skills and project agent symlinks', () 
   } finally {
     fs.rmSync(tmpProj, { recursive: true, force: true });
   }
+});
+
+test('scoped health, ownership and filtered unlink', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pg-skill-state-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const sandbox = { HOME: root };
+  const cli = (...args) => runCli(args, sandbox);
+  const name = 'postgres-best-practices';
+  const dest = path.join(root, '.agents', 'skills', name);
+  const check = (...agents) => cli('check', '--strict', '--json', '-a', agents.join(','));
+  assert.equal(check('codex').status, 1);
+  assert.equal(JSON.parse(check('codex').stdout).canonical, 'absent');
+  fs.mkdirSync(dest, { recursive: true });
+  fs.writeFileSync(path.join(dest, 'mine'), 'local content');
+  assert.equal(cli('install', '-a', 'codex').status, 1);
+  assert.equal(fs.readFileSync(path.join(dest, 'mine'), 'utf8'), 'local content');
+  assert.equal(cli('install', '-a', 'codex,cursor', '--replace').status, 0);
+  const backups = fs.readdirSync(path.join(root, '.agents')).filter(s => s.startsWith('.postgres-skill-previous-'));
+  assert.equal(backups.length, 1);
+  assert.equal(fs.readFileSync(path.join(root, '.agents', backups[0], 'previous', 'mine'), 'utf8'), 'local content');
+  assert.equal(cli('uninstall', '-a', 'cursor').status, 0);
+  assert.equal(check('codex').status, 0);
+  assert.equal(check('cursor').status, 1);
+  const cursor = path.join(root, '.cursor', 'skills', name);
+  const foreign = path.join(root, 'foreign');
+  fs.mkdirSync(foreign);
+  fs.writeFileSync(path.join(foreign, 'SKILL.md'), 'different skill');
+  fs.symlinkSync(foreign, cursor);
+  assert.equal(JSON.parse(check('cursor').stdout).agents.cursor, 'wrong-target');
+  assert.equal(cli('update', '-a', 'cursor').status, 1);
+});
+
+test('interruption retains recoverable tree and blocks concurrent writes', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pg-skill-crash-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const manager = path.join(root, '.agents');
+  const dest = path.join(manager, 'skills', 'postgres-best-practices');
+  fs.mkdirSync(dest, { recursive: true });
+  fs.writeFileSync(path.join(dest, 'local'), 'retain');
+  const hook = path.join(root, 'interrupt.cjs');
+  fs.writeFileSync(hook, `
+    const fs = require('node:fs');
+    const rename = fs.renameSync;
+    fs.renameSync = (from, to) => {
+      if (from.endsWith('/next') && to.endsWith('/postgres-best-practices')) process.exit(77);
+      return rename(from, to);
+    };
+  `);
+  const args = ['install', '--replace', '-a', 'codex'];
+  assert.equal(runCli(args, { HOME: root, NODE_OPTIONS: '--require=' + JSON.stringify(hook) }).status, 77);
+  assert.equal(fs.existsSync(dest), false);
+  const backup = fs.readdirSync(manager).find(s => s.startsWith('.postgres-skill-previous-'));
+  const previous = path.join(manager, backup, 'previous');
+  assert.equal(fs.readFileSync(path.join(previous, 'local'), 'utf8'), 'retain');
+  assert.equal(runCli(args, { HOME: root }).status, 1);
+  fs.renameSync(previous, dest);
+  fs.unlinkSync(path.join(manager, '.postgres-skill.lock'));
+  assert.equal(runCli(args, { HOME: root }).status, 0);
+});
+
+test('legacy discovery, scope separation and preflight on shared installs', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pg-skill-upgrade-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const project = path.join(root, 'project');
+  fs.mkdirSync(project);
+  const cli = (...args) => runCli(args, { HOME: root }, project);
+  const name = 'postgres-best-practices';
+  const dest = path.join(root, '.agents/skills', name);
+  for (const old of ['.gemini/antigravity/skills', '.windsurf/skills']) {
+    const dir = path.join(root, old);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.symlinkSync(path.relative(dir, dest), path.join(dir, name));
+  }
+  assert.equal(cli('update').status, 0);
+  assert.equal(cli('check', '--strict', '-a', 'antigravity,windsurf').status, 0);
+  assert.equal(fs.readdirSync(path.join(root, '.gemini/antigravity/skills')).length, 0);
+  assert.equal(fs.readdirSync(path.join(root, '.windsurf/skills')).length, 0);
+  assert.equal(cli('install', '-p', '-a', 'codex').status, 0);
+  assert.equal(cli('uninstall', '-p').status, 0);
+  assert.equal(cli('check', '-g', '-a', 'antigravity', '--strict').status, 0);
+  const local = path.join(dest, 'SKILL.md');
+  fs.appendFileSync(local, 'local change');
+  const before = fs.readFileSync(local);
+  fs.mkdirSync(path.join(root, '.claude/skills', name), { recursive: true });
+  assert.equal(cli('update', '--replace', '-a', 'claude-code').status, 1);
+  assert.deepEqual(fs.readFileSync(local), before);
+  assert.deepEqual(fs.readFileSync(path.join(root, '.gemini/config/skills', name, 'SKILL.md')), before);
+});
+
+test('outdated owner updates only after every requested link passes preflight', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pg-skill-outdated-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const old = path.join(root, 'old');
+  for (const rel of ['skills', 'bin', 'package.json']) {
+    fs.cpSync(path.join(ROOT, rel), path.join(old, rel), { recursive: true });
+  }
+  const name = 'postgres-best-practices';
+  fs.appendFileSync(path.join(old, 'skills', name, 'SKILL.md'), '\nold distribution\n');
+  const home = path.join(root, 'home');
+  const env = { ...process.env, HOME: home };
+  execFileSync(process.execPath, [path.join(old, 'bin/postgres-skill.mjs'), 'install', '-a', 'codex'], { env });
+  const cli = (...args) => runCli(args, { HOME: home });
+  const check = () => cli('check', '-a', 'codex', '--strict', '--json');
+  const before = check();
+  assert.equal(before.status, 1);
+  assert.equal(JSON.parse(before.stdout).canonical, 'outdated');
+  fs.mkdirSync(path.join(home, '.cursor/skills', name), { recursive: true });
+  assert.equal(cli('update', '-a', 'codex,cursor').status, 1);
+  assert.deepEqual(check(), before);
+  assert.match(fs.readFileSync(path.join(home, '.codex/skills', name, 'SKILL.md'), 'utf8'), /old distribution/);
+  assert.equal(cli('update', '-a', 'codex').status, 0);
+  assert.equal(check().status, 0);
+});
+
+test('uninstall preserves the source directory when the entire skills shelf is linked', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pg-skill-shelf-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const copy = path.join(root, 'checkout');
+  for (const rel of ['skills', 'bin', 'package.json']) {
+    fs.cpSync(path.join(ROOT, rel), path.join(copy, rel), { recursive: true });
+  }
+  const manager = path.join(root, '.agents');
+  fs.mkdirSync(manager);
+  fs.symlinkSync(path.join(copy, 'skills'), path.join(manager, 'skills'));
+  const args = { env: { ...process.env, HOME: root } };
+  const cli = path.join(copy, 'bin/postgres-skill.mjs');
+  execFileSync(process.execPath, [cli, 'install', '-a', 'codex'], args);
+  execFileSync(process.execPath, [cli, 'uninstall'], args);
+  assert.equal(fs.existsSync(path.join(copy, 'skills/postgres-best-practices/SKILL.md')), true);
+  assert.deepEqual(fs.readdirSync(path.join(root, '.codex/skills')), []);
 });

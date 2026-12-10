@@ -1,7 +1,6 @@
 ---
 title: Use Covering Indexes (INCLUDE) Selectively Without Breaking HOT Updates
 impact: MEDIUM-HIGH
-impactDescription: 2-5x faster hot read paths via Index-Only Scans when heap fetches stay near zero
 tags: indexes, covering-index, include, index-only-scan, hot-updates, visibility-map
 ---
 

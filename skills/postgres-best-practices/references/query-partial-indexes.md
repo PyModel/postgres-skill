@@ -1,7 +1,6 @@
 ---
 title: Use Partial Indexes for Hot Subsets and Conditional Uniqueness
 impact: HIGH
-impactDescription: 5-20x smaller indexes, faster writes/reads, and conditional uniqueness enforcement
 tags: indexes, partial-index, unique-partial, query-optimization, storage
 ---
 

@@ -24,8 +24,13 @@ A backup strategy is a **restore** strategy: a base backup plus a continuous WAL
 
 - **Globals + per-DB pattern:** `pg_dumpall --globals-only > globals.sql` (roles, tablespaces) paired with `pg_dump -Fc` or `-Fd -j N` per database.
 - **Inspect and restore safely:** `pg_restore --list backup.dump` inspects contents; `--clean --if-exists` drops objects before recreating; `--single-transaction -j 1` restores atomically (incompatible with `-j > 1`); `--disable-triggers` speeds data-only restores (requires superuser — validate constraints afterward).
-- **Selective restore (`-t`) caveat:** `pg_restore -t` does **not** automatically pull dependent types, sequences, constraints, or referenced tables. Schema-qualify patterns when table names exist in multiple schemas, and verify dependencies separately.
+- **Selective restore (`-t`) caveat:** `pg_restore -t` does **not** automatically pull dependent types, sequences, constraints, or referenced tables. Use separate literal schema and table selectors. Precreate the schema and dependencies or select their entries from a reviewed TOC with `-L`. The table selector takes neither a qualified name nor pg_dump wildcard patterns.
 - **Optimizer statistics in dumps (PG 18+):** `pg_dump --statistics` preserves planner statistics to avoid a post-restore performance dip (`--statistics-only` / `--no-statistics` also available; PG 19 adds restorable extended stats).
+
+<!-- recipe: selective-restore -->
+```bash
+pg_restore --strict-names -n billing -t invoices -d rehearsal backup.dump
+```
 
 | Strategy | RPO | RTO (1 TB, typical) | Notes |
 |---|---|---|---|

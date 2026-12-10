@@ -1,11 +1,12 @@
 ---
 title: Add Targeted Indexes on Selective WHERE and JOIN Columns
 impact: CRITICAL
-impactDescription: 100-1000x faster lookups on large tables when matched to real query predicates
 tags: indexes, sequential-scan, query-optimization, joins, selectivity
 ---
 
 ## Add Targeted Indexes on Selective `WHERE` and `JOIN` Columns
+
+Plan excerpts and timings below are illustrative. Capture the actual plan and parameters on the target workload.
 
 Filtering or joining on an unindexed selective column forces a `Seq Scan`, whose I/O grows linearly with table size. Adding the right targeted index is the highest-leverage fix for slow OLTP lookups — provided you verify selectivity and avoid redundancy first.
 

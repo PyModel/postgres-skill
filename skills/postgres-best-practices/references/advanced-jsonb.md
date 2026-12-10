@@ -1,7 +1,6 @@
 ---
 title: Index JSONB Properly, Avoid TOAST Rewrite Amplification, and Use SQL/JSON
 impact: MEDIUM
-impactDescription: 10-100x faster JSONB queries while preventing update bloat and misuse as relational storage
 tags: jsonb, gin, jsonb-path-ops, toast, lz4, json-table, sql-json, jsonpath, pg17, pg19, indexes
 ---
 
@@ -22,13 +21,16 @@ SELECT * FROM events WHERE data::text LIKE '%admin%';
 CREATE INDEX CONCURRENTLY events_data_gin ON events USING gin (data);
 
 -- Option B: jsonb_path_ops (smaller & faster GIN) — supports @>, @?, and @@
--- Does NOT support key-existence operators (?, ?|, ?&); 2-3x smaller index!
+-- Does NOT support key-existence operators (?, ?|, ?&); compare actual index sizes.
 CREATE INDEX CONCURRENTLY events_data_gin_path ON events USING gin (data jsonb_path_ops);
 
--- Uses BOTH jsonb_ops and jsonb_path_ops:
+-- Both GIN operator classes can extract these equality keys:
 SELECT * FROM events WHERE data @> '{"type": "login", "user": {"role": "admin"}}';
+-- Pure range: no equality key to narrow the GIN search. Inspect actual buffers and rows.
 SELECT * FROM events WHERE data @? '$.items[*] ? (@.price > 100)';
 ```
+
+For a hot range across an items array, normalize item prices to numeric rows with a B-tree on (price, event_id). Compare equivalent results, selectivity, buffers and write cost on representative data.
 
 **Watch out:** A GIN index on `data` does **NOT** accelerate scalar extraction predicates like `WHERE data #>> '{user,role}' = 'admin'` or range filters like `(data ->> 'amount')::numeric > 100`! For hot extracted paths, build a targeted **B-tree expression index** instead (far smaller, supports range & `ORDER BY`):
 

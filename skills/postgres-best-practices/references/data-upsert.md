@@ -11,6 +11,7 @@ Checking whether a row exists before inserting/updating creates a classic race c
 
 **Incorrect (check-then-insert race, or blind `DO UPDATE` causing write amplification):**
 
+<!-- recipe: check-then-insert -->
 ```sql
 -- Race condition:
 SELECT * FROM settings WHERE user_id = $1 AND key = $2;
@@ -49,12 +50,26 @@ RETURNING id, slug, label;
 -- Note: requires SELECT privilege on the table (and UPDATE privilege if using FOR UPDATE/SHARE).
 ```
 
-On **PG 15–18**, use a two-step CTE (`INSERT ... ON CONFLICT DO NOTHING RETURNING ...` unioned with `SELECT` — re-running once if a concurrent uncommitted insert caused `DO NOTHING` before rolling back).
+On **PG 15–18**, this statement can return zero rows:
+
+<!-- recipe: lookup-race -->
+```sql
+WITH inserted AS (
+  INSERT INTO tags(slug, label) VALUES ('postgres', 'Postgres')
+  ON CONFLICT (slug) DO NOTHING RETURNING id
+)
+SELECT id FROM inserted UNION ALL SELECT id FROM tags WHERE slug = 'postgres' LIMIT 1;
+```
+
+A concurrent insert can commit after the statement snapshot: the unique check sees it while the SELECT cannot. At READ COMMITTED retry the lookup in a new statement with a fresh snapshot, bounding attempts if rows may also be deleted. At REPEATABLE READ or SERIALIZABLE restart the entire transaction on 40001.
 
 ### 3. Complex Syncs (`MERGE ... RETURNING`, PG 15+ / 17+)
 
+A concurrent insert of the same absent key can make the INSERT arm fail with 23505. MERGE does not reselect the matched arm. Use ON CONFLICT DO UPDATE when an atomic insert-or-update is required. Classify the specific constraint before retrying.
+
 For multi-branch insert/update/delete synchronization from a staging batch, prefer SQL-standard `MERGE` (PG 15+; `RETURNING` added in **PG 17**, `OLD`/`NEW` aliases in **PG 18**):
 
+<!-- recipe: merge-race -->
 ```sql
 MERGE INTO inventory AS t
 USING staging_inventory AS s ON t.sku = s.sku

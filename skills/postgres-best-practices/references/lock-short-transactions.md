@@ -1,7 +1,6 @@
 ---
 title: Keep Transactions Short and Free of External I/O
 impact: MEDIUM-HIGH
-impactDescription: 3-5x higher concurrency, prevents lock pileups and VACUUM stalls
 tags: transactions, locking, contention, outbox, timeouts, performance
 ---
 

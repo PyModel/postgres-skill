@@ -1,7 +1,6 @@
 ---
 title: Index Foreign Key Columns Properly
 impact: HIGH
-impactDescription: 10-100x faster JOINs and eliminates full child-table scans on parent DELETE/UPDATE
 tags: foreign-key, indexes, joins, schema, cascade, locks
 ---
 
@@ -33,41 +32,29 @@ CREATE INDEX CONCURRENTLY orders_customer_id_idx ON orders (customer_id);   -- o
 -- CREATE INDEX CONCURRENTLY orders_customer_created_idx ON orders (customer_id, created_at DESC);
 ```
 
-### Accurate Diagnostic Query: Find Foreign Keys Missing a Usable Index
+### Find missing indexes and partial candidates
 
-Do **not** check `attnum = ANY(i.indkey)` (falsely matches non-leading columns, `INCLUDE` payload columns, `INVALID` indexes, and partial indexes), and do **not** slice `i.indkey::smallint[]` with `[1:N]` (`int2vector` is **0-based**, so `[1:N]` skips the first column!). Convert via `string_to_array` and verify `indisvalid`, the partial-index predicate, `indnkeyatts`, and access method (`btree`/`hash`).
+The first N B-tree keys must cover all N foreign key columns for this conservative diagnostic. INCLUDE columns do not count. A partial predicate needs an implication check against the RI lookup. Inspect the displayed predicate and plan: a test on an unrelated nullable column cannot cover all referencing rows.
 
-Partial indexes: an arbitrary predicate (`WHERE status = 'open'`) can't serve the RI lookup, but `WHERE fk_col IS NOT NULL` **can** — the internal check `fk_col = $1` uses a strict operator, so it implies `IS NOT NULL` and the planner proves the index usable. Confirm with `EXPLAIN` of the child lookup (`SELECT 1 FROM child WHERE fk_col = 42`).
-
-Partitioned tables: each partition gets a cloned FK row in `pg_constraint` with `conparentid` pointing at the parent constraint; filter `c.conparentid = 0` to report each FK once (the parent's partitioned index covers its partitions).
-
+<!-- recipe: fk-index -->
 ```sql
-SELECT c.conrelid::regclass AS table_name,
-       c.conname            AS fk_name,
-       pg_get_constraintdef(c.oid) AS fk_definition,
-       pg_size_pretty(pg_total_relation_size(c.conrelid)) AS table_size
+SELECT c.conrelid::regclass AS child, c.conname,
+       coalesce(string_agg(pg_get_indexdef(i.indexrelid), E'\n')
+         FILTER (WHERE i.indpred IS NOT NULL), 'no matching leading keys') AS review
 FROM pg_constraint c
-WHERE c.contype = 'f'
-  AND c.conparentid = 0                 -- skip per-partition clones of a partitioned FK
-  AND NOT EXISTS (
-    SELECT 1
-    FROM pg_index i
-    JOIN pg_class ic ON ic.oid = i.indexrelid
-    JOIN pg_am am ON am.oid = ic.relam
-    WHERE i.indrelid = c.conrelid
-      AND i.indisvalid                    -- a partitioned index is valid once every partition has one
-      AND (i.indpred IS NULL              -- full index, or a pure "col IS NOT NULL" partial index
-           OR pg_get_expr(i.indpred, i.indrelid) ~ '^\(*\w+ IS NOT NULL\)*( AND \(*\w+ IS NOT NULL\)*)*$')
-      AND am.amname IN ('btree', 'hash')
-      AND i.indnkeyatts >= cardinality(c.conkey)
-      -- Leading key columns (1-based via string_to_array) cover all FK columns
-      AND (string_to_array(i.indkey::text, ' ')::smallint[])[1:cardinality(c.conkey)] @> c.conkey
-      AND c.conkey @> (string_to_array(i.indkey::text, ' ')::smallint[])[1:cardinality(c.conkey)]
-  )
-ORDER BY pg_total_relation_size(c.conrelid) DESC;
+LEFT JOIN (
+  SELECT i.* FROM pg_index i
+  JOIN pg_class ic ON ic.oid = i.indexrelid JOIN pg_am am ON am.oid = ic.relam
+  WHERE i.indisvalid AND i.indisready AND am.amname IN ('btree','hash')
+) i ON i.indrelid = c.conrelid AND i.indnkeyatts >= cardinality(c.conkey)
+  AND (string_to_array(i.indkey::text, ' ')::smallint[])[1:cardinality(c.conkey)] @> c.conkey
+WHERE c.contype = 'f' AND c.conparentid = 0
+GROUP BY c.oid, c.conrelid, c.conname
+HAVING count(i.indexrelid) FILTER (WHERE i.indpred IS NULL) = 0
+ORDER BY c.conrelid, c.conname;
 ```
 
-*The regex accepts predicates that only test `IS NOT NULL` on columns; it does not check that those columns are the FK columns, so eyeball any partial index it accepts.*
+Check partition leaves individually if no parent index is attached. Verify opclass, collation and plan using the actual FK equality operators for nondefault types.
 
 ### When You May Skip an FK Index
 

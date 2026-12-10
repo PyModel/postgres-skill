@@ -106,7 +106,13 @@ GRANT pg_monitor TO monitoring_login;
 ### `search_path` and `public` Schema Hardening
 
 - **PostgreSQL 15+** revokes `CREATE` on schema `public` from `PUBLIC` by default, leaving only `USAGE`. On clusters upgraded from older versions, run `REVOKE CREATE ON SCHEMA public FROM PUBLIC;` and `REVOKE ALL ON DATABASE mydb FROM PUBLIC;` (granting `CONNECT` explicitly to login/group roles).
-- Pin a predictable path per role so an attacker-created object in an earlier schema can't shadow `pg_catalog`/your tables: `ALTER ROLE app_runtime SET search_path = app, public;` (no user-writable schema before yours).
+- Configure the actual login in the target database. Membership in a NOLOGIN role and `SET ROLE` do not apply its login settings. Use only schemas with trusted owners and CREATE grants. Recycle pool connections and verify `SELECT session_user, current_user, current_database(), current_schemas(true)` through a newly acquired connection.
+
+<!-- recipe: login-path -->
+```sql
+ALTER ROLE app_login IN DATABASE mydb SET search_path = pg_catalog, app, pg_temp;
+```
+
 - **In every `SECURITY DEFINER` function:** use `SET search_path = ''` (schema-qualifying every object) or `SET search_path = pg_catalog, pg_temp` with **`pg_temp` explicitly listed last**. If `pg_temp` is omitted from a non-empty `search_path`, PostgreSQL implicitly searches `pg_temp` **first** for relations and data types, allowing session temporary tables to shadow intended objects (`advanced-functions-triggers-notify.md`).
 - Only `REVOKE USAGE ON SCHEMA public FROM PUBLIC;` if you grant `USAGE` back to every role calling extension functions installed in `public` — otherwise queries using `pg_trgm` or `citext` fail with permission denied.
 - Restrict `EXECUTE` on sensitive functions: `REVOKE ALL ON FUNCTION ... FROM PUBLIC;` (functions are executable by `PUBLIC` by default; fix it for new ones with `ALTER DEFAULT PRIVILEGES ... REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC`).

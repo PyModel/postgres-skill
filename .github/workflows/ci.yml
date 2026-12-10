@@ -4,9 +4,17 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '13 5 * * 1'
+  release:
+    types: [published]
 
 jobs:
   verify:
+    strategy:
+      matrix:
+        node: ["20.0.0", "24"]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -15,8 +23,45 @@ jobs:
           python-version: "3.12"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24"
-      - name: Run npx installer/updater CLI tests
-        run: node --check bin/postgres-skill.mjs && node --test test/cli.test.mjs
-      - name: Run skill integrity and SQL contract checks
-        run: python3 scripts/check_skill.py
+          node-version: ${{ matrix.node }}
+      - run: npm run check && npm test
+      - name: Exercise the packed CLI outside the checkout
+        run: |
+          artifact=$(npm pack --silent --pack-destination "$RUNNER_TEMP")
+          cd "$RUNNER_TEMP"
+          tar -xzf "$artifact"
+          diff -r "$GITHUB_WORKSPACE/skills" package/skills
+          mkdir isolated-home packed-project
+          export HOME="$RUNNER_TEMP/isolated-home"
+          cd packed-project
+          for scope in -g -p; do
+            node ../package/bin/postgres-skill.mjs install "$scope" -a codex
+            node ../package/bin/postgres-skill.mjs check "$scope" -a codex --strict --json
+            node ../package/bin/postgres-skill.mjs uninstall "$scope"
+          done
+      - name: Verify independent skills.sh project and global discovery
+        if: matrix.node == '24'
+        run: |
+          export HOME="$RUNNER_TEMP/isolated-home" XDG_CONFIG_HOME="$RUNNER_TEMP/isolated-home/.config"
+          cd "$RUNNER_TEMP/packed-project"
+          for scope in project global; do
+            flags=()
+            target="$PWD"
+            if [[ "$scope" == global ]]; then flags=(-g); target="$HOME"; fi
+            npx -y skills@1.10.1 add ../package -s postgres-best-practices -a codex antigravity -y "${flags[@]}"
+            diff -r ../package/skills/postgres-best-practices "$target/.agents/skills/postgres-best-practices"
+          done
+
+  recipes:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        major: [15, 16, 17, 18, 19]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install pinned migration runner
+        run: |
+          go install github.com/pressly/goose/v3/cmd/goose@v3.30.2
+          go env GOPATH | sed 's|$|/bin|' >> "$GITHUB_PATH"
+      - run: python3 scripts/test_recipes.py --major ${{ matrix.major }}

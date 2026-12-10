@@ -1,7 +1,6 @@
 ---
 title: Eliminate N+1 Queries With Batched = ANY() or Joins
 impact: MEDIUM-HIGH
-impactDescription: 10-100x fewer network round trips and cleaner prepared-statement plans
 tags: n-plus-one, batch, any, joins, performance, queries, pipelining, pgx, psycopg
 ---
 

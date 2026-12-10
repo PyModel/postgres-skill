@@ -1,7 +1,6 @@
 ---
 title: Batch Bulk Inserts With UNNEST or COPY Instead of Single-Row Loops
 impact: MEDIUM-HIGH
-impactDescription: 10-100x faster bulk ingestion without bind-parameter overflow or pg_stat_statements bloat
 tags: batch, insert, unnest, copy, on-error, set-null, copy-json, bulk, triggers, performance
 ---
 
@@ -9,12 +8,14 @@ tags: batch, insert, unnest, copy, on-error, set-null, copy-json, bulk, triggers
 
 Issuing one `INSERT` per row pays a network round trip, parse/plan cycle, and WAL commit flush per record. Pick the bulk-load technique matching your volume.
 
-| Method | Typical throughput | Best for |
-|---|---|---|
-| Single-row `INSERT` | ~1k–5k rows/s | Interactive OLTP writes |
-| Multi-row `VALUES` (100–1k rows) / `UNNEST` | ~10k–50k rows/s | Application batch inserts |
-| `COPY FROM` (text/CSV) | ~100k–500k+ rows/s | Bulk ETL from files or driver streams |
-| `COPY FROM` (`FORMAT binary`) | ~200k–1M+ rows/s | Maximum throughput with strict binary layout |
+| Method | Where to use it |
+| --- | --- |
+| Single-row INSERT | Interactive writes with an independent outcome |
+| Multi-row VALUES / UNNEST | Application batches with bound parameters |
+| COPY FROM (text/CSV) | Streaming imports |
+| COPY FROM (binary) | Compatible binary producers, after measuring encoding and transfer costs |
+
+Benchmark with the actual row width, batch size, indexes, transaction boundaries and durability settings.
 
 **Incorrect (one statement per row):**
 
@@ -86,7 +87,7 @@ COPY (SELECT id, user_id, action FROM events WHERE created_at >= now() - interva
 
 ### ETL Staging & Full-Refresh Patterns
 
-- **Unlogged staging table + upsert / `MERGE`:** `CREATE UNLOGGED TABLE staging_orders (LIKE orders INCLUDING DEFAULTS);` skips WAL (2–3x faster writes, **crash-volatile — data lost on crash**). `COPY` into staging, merge/upsert into the real table (`data-upsert.md`), then `DROP TABLE staging_orders`.
+- **Unlogged staging table + upsert / `MERGE`:** `CREATE UNLOGGED TABLE staging_orders (LIKE orders INCLUDING DEFAULTS);` skips WAL (**crash-volatile — data lost on crash**). `COPY` into staging, merge/upsert into the real table (`data-upsert.md`), then `DROP TABLE staging_orders`.
 - **Atomic table swap (full refresh):** Load into `orders_new`, build indexes, `ANALYZE orders_new`, then swap under a bounded lock:
 
 ```sql
@@ -103,7 +104,7 @@ COMMIT;
 
 ### Chunked Bulk Updates & Deletes (Avoid the `DO $$` Single-Transaction Trap)
 
-- **Multi-row bulk `UPDATE`:** Use `UPDATE products p SET price = v.price FROM (VALUES (1, 1299), (2, 1599)) AS v(id, price) WHERE p.id = v.id;` — sort input rows by PK to prevent deadlocks (`lock-deadlock-prevention.md`).
+- **Multi-row bulk `UPDATE`:** Use `UPDATE products p SET price = v.price FROM (VALUES (1, 1299), (2, 1599)) AS v(id, price) WHERE p.id = v.id;` — pre-lock existing target rows in immutable PK order in the same transaction when writers overlap (`lock-deadlock-prevention.md`).
 - **Chunked `UPDATE` / `DELETE`:** A `LOOP ... DELETE ... LIMIT 10000` inside a **`DO $$` block is STILL one single transaction** — locks, WAL, and dead tuples accumulate until the whole `DO` block ends! Drive one limited batch per **client transaction** (commit + brief pause between chunks) or use a top-level `CALL` to a `PROCEDURE` that executes `COMMIT;` per batch (`advanced-functions-triggers-notify.md`). For concurrent live tables, claim update chunks with `FOR UPDATE SKIP LOCKED`.
 - **Time-based purges:** Prefer `ALTER TABLE events DETACH PARTITION events_2025_q1 CONCURRENTLY; DROP TABLE events_2025_q1;` (`schema-partitioning.md`) over bulk `DELETE`.
 

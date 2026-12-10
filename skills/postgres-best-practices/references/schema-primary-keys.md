@@ -1,7 +1,6 @@
 ---
 title: Select a Primary Key Strategy That Matches Scale and Insert Locality
 impact: HIGH
-impactDescription: Prevents B-tree page splits, random write amplification, and 2x index bloat at scale
 tags: primary-key, identity, uuid, uuidv7, serial, composite-key, schema, sequences, sequence-cache, setval
 ---
 

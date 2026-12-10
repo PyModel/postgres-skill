@@ -1,7 +1,6 @@
 ---
 title: Optimize RLS Policies for Performance
 impact: HIGH
-impactDescription: 5-100x faster RLS queries by caching uncorrelated context lookups and preserving index scans
 tags: rls, performance, security, optimization, initplan, security-definer, leakproof
 ---
 
@@ -40,35 +39,31 @@ CREATE POLICY team_orders_bad ON orders
   USING ((SELECT private.is_team_member(team_id)));
 ```
 
-**Correct (uncorrelated InitPlan returning allowed IDs, enabling index scan on `orders.team_id`):**
+**Team membership policy.** Install as the non-login owner of both tables (`app_migrator`). This example keeps membership private using table privileges: runtime has no direct membership-table access. If memberships themselves use FORCE RLS, define a nonrecursive SELECT policy for the helper owner and verify it separately. Runtime must have no path to the owner role. Bind the authenticated user in trusted application code inside each transaction. A writable custom setting alone cannot authenticate arbitrary SQL clients.
 
+<!-- recipe: team-policy -->
 ```sql
--- Return the current user's team IDs ONCE via a SECURITY DEFINER helper
--- (bypasses RLS on team_members to prevent recursive policy scans)
-CREATE SCHEMA IF NOT EXISTS private;
-
-CREATE OR REPLACE FUNCTION private.current_user_team_ids()
-RETURNS bigint[]
-LANGUAGE sql
-STABLE
-SECURITY DEFINER
-SET search_path = ''
+BEGIN;
+CREATE SCHEMA private AUTHORIZATION app_migrator;
+REVOKE ALL ON SCHEMA private FROM PUBLIC;
+GRANT USAGE ON SCHEMA private TO app_runtime;
+CREATE FUNCTION private.current_user_team_ids() RETURNS bigint[]
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
 AS $$
-  SELECT coalesce(array_agg(tm.team_id), '{}'::bigint[])
-  FROM public.team_members tm
-  WHERE tm.user_id = nullif(pg_catalog.current_setting('app.current_user_id', true), '')::bigint;
+  SELECT coalesce(array_agg(m.team_id), '{}'::bigint[])
+  FROM public.team_members AS m
+  WHERE m.user_id = nullif(current_setting('app.current_user_id', true), '')::bigint
 $$;
-
 REVOKE ALL ON FUNCTION private.current_user_team_ids() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION private.current_user_team_ids() TO app_runtime;
-
-CREATE POLICY team_orders_policy ON orders
-  FOR ALL TO app_runtime
-  USING (team_id = ANY((SELECT private.current_user_team_ids())))
-  WITH CHECK (team_id = ANY((SELECT private.current_user_team_ids())));
+ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
+CREATE POLICY team_orders_policy ON public.orders FOR ALL TO app_runtime
+  USING (team_id = ANY ((SELECT private.current_user_team_ids())::bigint[]))
+  WITH CHECK (team_id = ANY ((SELECT private.current_user_team_ids())::bigint[]));
+COMMIT;
 ```
 
-**Scale note:** If a single user can belong to thousands of teams, replace the array helper with a standard semi-join (`EXISTS (SELECT 1 FROM public.team_members tm WHERE tm.team_id = orders.team_id AND tm.user_id = (SELECT ...))`) backed by a composite index on `team_members (user_id, team_id)` and verify the plan uses an Index/Hash Semi Join.
+For large membership sets, benchmark an indexed, set-returning helper with the same owner and privilege boundary. A direct subquery over the private membership table would require additional runtime privileges. Check the actual plan and permissions through app_login.
 
 ### 3. Always Index RLS Predicate Columns & Inspect the Plan
 
@@ -80,11 +75,11 @@ CREATE INDEX CONCURRENTLY orders_tenant_created_idx ON orders (tenant_id, create
 CREATE INDEX CONCURRENTLY team_members_user_team_idx ON team_members (user_id, team_id);
 ```
 
-Always test `EXPLAIN (ANALYZE, BUFFERS)` **as the actual non-superuser `app_runtime` role** inside a rolled-back transaction — running `EXPLAIN` as a superuser bypasses RLS completely and hides policy overhead:
+Always test `EXPLAIN (ANALYZE, BUFFERS)` **through an actual non-superuser application login** inside a rolled-back transaction — running `EXPLAIN` as a superuser bypasses RLS completely and hides policy overhead:
 
 ```sql
 BEGIN;
-SET LOCAL ROLE app_runtime;
+-- Fresh app_login pool checkout inheriting app_runtime
 SELECT set_config('app.current_user_id', '42', true);
 EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM orders WHERE created_at > now() - interval '1 day';
 ROLLBACK;

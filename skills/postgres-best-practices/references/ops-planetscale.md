@@ -60,7 +60,7 @@ pscale api "organizations/{org}/databases/{db}/branches/{branch}/query-patterns-
 pscale api "organizations/{org}/databases/{db}/branches/{branch}/schema/lint" --org <org>
 ```
 
-- **Human confirmation required:** Always confirm before running `pscale branch delete`, dropping indexes/partitions, or archiving/deleting data.
+- **Human confirmation required:** Ensure the operation is authorized before running `pscale branch delete`, dropping indexes/partitions, or archiving/deleting data.
 - **Triage focus in Insights:** High `rows_read / rows_returned` (missing index), high `total_time_s` (optimization target), high `count` on identical patterns (N+1), and `indexed: false` (full scan). `pginsights.raw_queries` and `pginsights.normalize_schema_names` are configurable under Extensions.
 
 Reference: [PlanetScale Postgres Docs](https://planetscale.com/docs/postgres)

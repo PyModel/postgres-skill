@@ -1,7 +1,7 @@
 ---
 title: Use STORED tsvector + GIN and pg_trgm Safely for Full-Text Search
 impact: MEDIUM
-impactDescription: Orders of magnitude faster text search without syntax crashes or GIN pending-list stalls
+impactDescription: Match text-search predicates to a maintained search vector and measure GIN maintenance cost
 tags: full-text-search, tsvector, gin, websearch-to-tsquery, pg-trgm, fastupdate
 ---
 

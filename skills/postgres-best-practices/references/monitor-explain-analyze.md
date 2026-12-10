@@ -7,6 +7,8 @@ tags: explain, analyze, buffers, diagnostics, query-plan, io, generic-plan, pg18
 
 ## Use `EXPLAIN (ANALYZE, BUFFERS)` to Diagnose Slow Queries Accurately
 
+Plan excerpts and timings below are illustrative. Capture the actual plan and parameters on the target workload.
+
 Plain `EXPLAIN` prints only the planner's *estimate*. `EXPLAIN (ANALYZE, BUFFERS)` executes the query and reports actual row counts, timings, and shared/temp buffer I/O. (Starting in **PostgreSQL 18**, `EXPLAIN ANALYZE` enables `BUFFERS` automatically; keep writing `(ANALYZE, BUFFERS)` explicitly so commands stay portable across PG 15–17.)
 
 ```sql

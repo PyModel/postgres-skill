@@ -149,11 +149,29 @@ Logical slots live only on the primary unless synced. To let CDC and subscribers
 - **Slots:** create them with `failover = true` (`CREATE SUBSCRIPTION ... WITH (failover = true)`, or the `failover` argument of `pg_create_logical_replication_slot`).
 - **Standby settings:** `sync_replication_slots = on`, `primary_slot_name` set (a physical slot), `hot_standby_feedback = on`, and a valid `dbname` in `primary_conninfo`.
 - **Primary:** list the standby's physical slot in `synchronized_standby_slots` so logical consumers never get ahead of the failover candidate.
-- **After failover:** only slots with `pg_replication_slots.synced = true` are usable. Point subscribers at the new primary (`ALTER SUBSCRIPTION ... CONNECTION`). Docs recommend disabling subscriptions before promotion.
+- **Before promotion**, fence the old writer and quiesce subscribers. Inventory expected permanent slots for each failover subscription and completed-copy sync slots on each subscribing database. Bind $1 to the verified subscription OIDs for this publisher:
 
 ```sql
-SELECT slot_name, synced, failover, temporary, invalidation_reason FROM pg_replication_slots;
+SELECT subslotname::text FROM pg_subscription
+WHERE oid = ANY ($1::oid[]) AND subfailover AND subdbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+  AND subslotname IS NOT NULL
+UNION
+SELECT format('pg_%s_sync_%s_%s', r.srsubid, r.srrelid, ctl.system_identifier)
+FROM pg_subscription_rel r JOIN pg_subscription s ON s.oid = r.srsubid
+CROSS JOIN pg_control_system() ctl WHERE s.oid = ANY ($1::oid[]) AND s.subfailover AND r.srsubstate = 'f';
 ```
+
+Add manually managed CDC slots. On the candidate, bind the collected names as a text array, verify the inventory is complete and require zero returned rows. A missing slot must fail readiness.
+
+<!-- recipe: slot-readiness -->
+```sql
+SELECT e.name FROM unnest($1::text[]) AS e(name)
+LEFT JOIN pg_replication_slots s ON s.slot_name = e.name
+WHERE s.slot_name IS NULL OR s.slot_type <> 'logical' OR NOT s.synced
+   OR s.temporary OR s.invalidation_reason IS NOT NULL;
+```
+
+Check replay against the fenced source barrier. After promotion repoint and resume subscribers, verify a new marker and reconcile consumers.
 
 PG 19's `pg_sync_replication_slots()` waits for completion and reports failures. Logical-side details are in [replication-logical-cdc.md](replication-logical-cdc.md).
 

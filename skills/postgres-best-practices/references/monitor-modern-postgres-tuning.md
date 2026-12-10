@@ -11,7 +11,7 @@ PostgreSQL 17, 18, and 19 brought foundational changes to storage I/O, JIT defau
 
 ### 1. Asynchronous I/O (AIO): PG 18 and PG 19
 
-PostgreSQL 18 replaced synchronous-only buffered reads with a native **Asynchronous I/O** subsystem. It yields major gains (often 2–3x on network-attached cloud storage like EBS or PD) for sequential scans, bitmap heap scans, and `VACUUM`.
+PostgreSQL 18 replaced synchronous-only buffered reads with a native **Asynchronous I/O** subsystem. Measure read latency, throughput and I/O concurrency on your storage for sequential scans, bitmap heap scans, and `VACUUM`.
 
 ```sql
 -- Inspect active AIO configuration

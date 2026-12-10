@@ -7,7 +7,7 @@ tags: statistics, create-statistics, sargable, not-in, lateral, plan-stability, 
 
 ## Query Pitfalls, Planner Statistics, and Plan Stability
 
-Even with the right indexes in place, query shape and planner statistics frequently push PostgreSQL into silent bugs or 100x slower plans.
+Even with the right indexes in place, query shape and planner statistics frequently push PostgreSQL into silent bugs or unnecessarily expensive plans.
 
 ### 1. Correlated Columns & Extended Statistics (`CREATE STATISTICS`)
 
@@ -60,6 +60,7 @@ WHERE coalesce(status, 'open') = 'open'
 
 **Correct (index-friendly range / matched type):**
 
+<!-- recipe: range-predicate -->
 ```sql
 WHERE created_at >= '2026-06-01 00:00:00+00' AND created_at < '2026-06-02 00:00:00+00'
 WHERE created_at >= '2026-01-01 00:00:00+00' AND created_at < '2027-01-01 00:00:00+00'
@@ -72,13 +73,17 @@ WHERE status = 'open' OR status IS NULL
 
 `WHERE sender_id = $1 OR recipient_id = $1` often degrades into a Seq Scan or expensive BitmapOr, especially with `ORDER BY ... LIMIT`. Rewriting with `UNION ALL` (or `UNION` when a row can match both) lets each branch use its own composite index (note: **same-column** `OR` like `x = 1 OR x = 2 OR x = 3` is automatically transformed to `x = ANY(ARRAY[1,2,3])` in PG 18+, `query-plan-nodes-joins.md`):
 
+<!-- recipe: message-union -->
 ```sql
-(SELECT * FROM messages WHERE sender_id = $1 ORDER BY created_at DESC LIMIT 20)
+(SELECT * FROM messages WHERE sender_id = $1 ORDER BY created_at DESC, id DESC LIMIT 20)
 UNION ALL
-(SELECT * FROM messages WHERE recipient_id = $1 AND sender_id <> $1 ORDER BY created_at DESC LIMIT 20)
-ORDER BY created_at DESC
+(SELECT * FROM messages WHERE recipient_id = $1 AND sender_id IS DISTINCT FROM $1 ORDER BY created_at DESC, id DESC LIMIT 20)
+ORDER BY created_at DESC, id DESC
 LIMIT 20;
 
+```
+
+```sql
 -- Correlated scalar SubPlan in SELECT list (executes once per outer row: `SubPlan ... loops=100000`)
 -- Rewrite as a JOIN (or LATERAL for Top-N):
 SELECT e.id, e.name, d.name AS dept_name

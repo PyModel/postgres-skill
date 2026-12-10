@@ -1,7 +1,6 @@
 ---
 title: Index Maintenance, HOT Updates, and Bloat Control
 impact: HIGH
-impactDescription: Cuts write amplification and index bloat by 2-10x on update-heavy tables
 tags: indexes, hot-updates, fillfactor, bloat, invalid-indexes, fastupdate, reindex, repack
 ---
 
@@ -91,17 +90,28 @@ ORDER BY pg_relation_size(s.indexrelid) DESC;
 -- SELECT pg_get_indexdef('schema_name.idx_name'::regclass);
 -- DROP INDEX CONCURRENTLY schema_name.idx_name;
 
--- Exact duplicate indexes (same table, keys, opclasses, collations, sort options, predicate, expressions)
+```
+
+<!-- recipe: duplicate-index -->
+```sql
+-- Similar definitions to review, including constraint ownership and replica identity.
 SELECT indrelid::regclass AS table_name,
-       array_agg(indexrelid::regclass ORDER BY indexrelid) AS duplicate_indexes,
+       array_agg(format('%s (constraint=%s, replica_identity=%s)', indexrelid::regclass,
+                 (SELECT string_agg(conname, ',') FROM pg_constraint WHERE conindid = indexrelid),
+                 indisreplident) ORDER BY indexrelid) AS candidates,
        pg_size_pretty(sum(pg_relation_size(indexrelid))) AS combined_size
-FROM pg_index
+FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid
 WHERE indisvalid
-GROUP BY indrelid, indkey, indclass, indcollation, indoption,
+GROUP BY ic.relam, indisunique, indnullsnotdistinct, indimmediate, indisexclusion, indnkeyatts, indrelid, indkey, indclass, indcollation, indoption,
          pg_get_expr(indpred, indrelid), pg_get_expr(indexprs, indrelid)
 HAVING count(*) > 1
 ORDER BY sum(pg_relation_size(indexrelid)) DESC;
 
+```
+
+Inspect each candidate with `pg_get_indexdef`, dependencies in both directions in `pg_depend`, partition attachments in `pg_inherits`, clustering, tablespace, storage options, and workload on every reader before proposing removal.
+
+```sql
 -- Redundant leading-prefix indexes: e.g. (a) is usually redundant with (a, b),
 -- EXCEPT (a, b) is NOT redundant with (a, b, c) when you need compact Index-Only Scans on (a, b).
 -- Always verify exact opclasses, collation, sort direction, INCLUDE, and partial WHERE before dropping!
@@ -116,7 +126,7 @@ GIN indexes buffer new entries in an unordered **pending list** (`fastupdate = o
 ### 5. Reclaiming Severe Index and Table Bloat Online
 
 - **Measure index bloat first:** `SELECT avg_leaf_density, leaf_fragmentation FROM pgstatindex('idx_name');` (`pgstattuple` extension, `monitor-vacuum-analyze.md`). Healthy B-tree leaf density is typically **80–90%+**; sustained **<70%** signals material bloat worth reclaiming.
-- **Index bloat:** `REINDEX INDEX CONCURRENTLY idx_name;` (PG 12+, online, does not block reads or writes; requires space for a second copy of the index). Always confirm with a human before dropping unused/duplicate/invalid indexes.
+- **Index bloat:** `REINDEX INDEX CONCURRENTLY idx_name;` (PG 12+, online, does not block reads or writes; requires space for a second copy of the index). Obtain authorization unless already granted before dropping unused/duplicate/invalid indexes.
 - **Table + index bloat (PG 19+):** Native `REPACK (CONCURRENTLY) table_name;` (requires a PK or index-based replica identity, no `INVALID` indexes, non-partitioned table — run per leaf partition — and is not MVCC-safe for pre-existing snapshots).
 - **Table + index bloat (PG 15–18):** Use the `pg_repack` extension; reserve `VACUUM FULL` strictly for offline maintenance windows.
 

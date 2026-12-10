@@ -49,7 +49,7 @@ CREATE TABLE invoices (
 
 ### Storage Optimizations for Very Large Tables (>100M Rows)
 
-- **Column alignment ("column tetris"):** Postgres aligns fixed-size columns on CPU word boundaries (8-byte `bigint`/`timestamptz`/`double precision`, 4-byte `int`/`date`, 2-byte `smallint`, 1-byte `boolean`, then variable-length `text`/`jsonb`/`numeric`). Ordering `NOT NULL` fixed-width columns largest-to-smallest avoids 10–25% silent padding waste per row.
+- **Column alignment ("column tetris"):** Postgres aligns fixed-size columns on CPU word boundaries (8-byte `bigint`/`timestamptz`/`double precision`, 4-byte `int`/`date`, 2-byte `smallint`, 1-byte `boolean`, then variable-length `text`/`jsonb`/`numeric`). Ordering `NOT NULL` fixed-width columns largest-to-smallest can reduce alignment padding; measure pg_column_size on representative rows.
 - **TOAST compression:** Values exceeding ~2 KB are compressed and/or stored out-of-line in TOAST tables. `lz4` (PG 14+, needs a `--with-lz4` build) compresses and decompresses much faster than `pglz`.
   - **PG 19 default:** `default_toast_compression` is `lz4` when the server was built with lz4, otherwise `pglz` (PG 15–18 default: `pglz`). Check with `SHOW default_toast_compression;`.
   - **PG 15–18:** opt in with `ALTER SYSTEM SET default_toast_compression = 'lz4'; SELECT pg_reload_conf();` or per column `ALTER TABLE t ALTER COLUMN payload SET COMPRESSION lz4;` (metadata-only).
