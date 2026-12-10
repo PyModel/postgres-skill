@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 320" width="1280" height="320" role="img" aria-label="PostgreSQL Best Practices — Evidence-driven PostgreSQL 15–19 Agent Skill with 58 references">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#07111f"/>
+      <stop offset="50%" stop-color="#0d1b31"/>
+      <stop offset="100%" stop-color="#132238"/>
+    </linearGradient>
+    <radialGradient id="glowL" cx="18%" cy="30%" r="48%">
+      <stop offset="0%" stop-color="#336791" stop-opacity="0.34"/>
+      <stop offset="65%" stop-color="#38bdf8" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#07111f" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowR" cx="84%" cy="74%" r="46%">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#07111f" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="52%" stop-color="#60a5fa"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="titleHi" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#7dd3fc"/>
+      <stop offset="55%" stop-color="#93c5fd"/>
+      <stop offset="100%" stop-color="#6ee7b7"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#ffffff" stroke-opacity="0.032" stroke-width="1"/>
+    </pattern>
+    <clipPath id="cardClip">
+      <rect width="1280" height="320" rx="20"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#cardClip)">
+    <rect width="1280" height="320" fill="url(#bg)"/>
+    <rect width="1280" height="320" fill="url(#grid)"/>
+    <rect width="1280" height="320" fill="url(#glowL)"/>
+    <rect width="1280" height="320" fill="url(#glowR)"/>
+
+    <!-- Subtle framing lines -->
+    <path d="M0 64H1280M0 256H1280" stroke="#ffffff" stroke-opacity="0.045"/>
+    <path d="M68 0V320M678 0V320" stroke="#ffffff" stroke-opacity="0.045"/>
+
+    <!-- Left accent bar -->
+    <rect x="68" y="64" width="5" height="122" rx="2.5" fill="url(#accent)"/>
+
+    <!-- Header copy -->
+    <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif">
+      <text x="96" y="82" font-size="13" font-weight="700" letter-spacing="3" fill="#38bdf8">PYMODEL  ·  POSTGRESQL 15–19 AGENT SKILL</text>
+      <text x="96" y="136" font-size="42" font-weight="800" letter-spacing="-1.1" fill="#f8fafc">PostgreSQL <tspan fill="url(#titleHi)">Best Practices</tspan></text>
+      <text x="96" y="176" font-size="17" font-weight="500" fill="#94a3b8">Evidence-driven schema, indexing, internals, migrations &amp; HA.</text>
+    </g>
+
+    <!-- Metric pills -->
+    <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="600">
+      <rect x="96" y="206" width="156" height="32" rx="16" fill="#38bdf8" fill-opacity="0.12" stroke="#38bdf8" stroke-opacity="0.45"/>
+      <text x="174" y="227" fill="#7dd3fc" text-anchor="middle">PostgreSQL 15–19</text>
+
+      <rect x="264" y="206" width="142" height="32" rx="16" fill="#60a5fa" fill-opacity="0.14" stroke="#60a5fa" stroke-opacity="0.45"/>
+      <text x="335" y="227" fill="#bfdbfe" text-anchor="middle">58 references</text>
+
+      <rect x="418" y="206" width="182" height="32" rx="16" fill="#34d399" fill-opacity="0.12" stroke="#34d399" stroke-opacity="0.45"/>
+      <text x="509" y="227" fill="#6ee7b7" text-anchor="middle">npx install · update</text>
+
+      <text x="96" y="276" font-size="13" font-weight="500" fill="#64748b">EXPLAIN-first · Lock-safe DDL · Strict SQL contract · Zero deps</text>
+    </g>
+
+    <!-- Right terminal / pillar card -->
+    <g transform="translate(716, 36)">
+      <rect width="496" height="248" rx="14" fill="#09111e" fill-opacity="0.93" stroke="#ffffff" stroke-opacity="0.11"/>
+      <rect width="496" height="34" rx="14" fill="#1e293b" fill-opacity="0.58"/>
+      <rect y="20" width="496" height="14" fill="#1e293b" fill-opacity="0.58"/>
+      <circle cx="22" cy="17" r="4.5" fill="#f87171" fill-opacity="0.8"/>
+      <circle cx="38" cy="17" r="4.5" fill="#fbbf24" fill-opacity="0.8"/>
+      <circle cx="54" cy="17" r="4.5" fill="#34d399" fill-opacity="0.8"/>
+      <text x="474" y="21" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" letter-spacing="1.5" fill="#64748b" text-anchor="end">V2.3.0 · SKILLS.SH + NPX</text>
+
+      <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13">
+        <text x="22" y="66" fill="#34d399">$</text>
+        <text x="38" y="66" fill="#e2e8f0">npx skills add PyModel/postgres-skill -g</text>
+
+        <text x="22" y="92" fill="#38bdf8">$</text>
+        <text x="38" y="92" fill="#cbd5e1">npx -y github:PyModel/postgres-skill update</text>
+      </g>
+
+      <path d="M22 114.5H474" stroke="#ffffff" stroke-opacity="0.08"/>
+
+      <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5">
+        <circle cx="28" cy="144" r="4" fill="#38bdf8"/>
+        <text x="42" y="148" fill="#e2e8f0">Build</text>
+        <text x="474" y="148" fill="#64748b" text-anchor="end">schema · types · RLS · JSONB · pgvector</text>
+
+        <circle cx="28" cy="172" r="4" fill="#34d399"/>
+        <text x="42" y="176" fill="#e2e8f0">Optimize</text>
+        <text x="474" y="176" fill="#64748b" text-anchor="end">EXPLAIN · indexes · HOT · MVCC · AIO</text>
+
+        <circle cx="28" cy="200" r="4" fill="#a78bfa"/>
+        <text x="42" y="204" fill="#e2e8f0">Migrate</text>
+        <text x="474" y="204" fill="#64748b" text-anchor="end">zero-downtime DDL · pg_upgrade · ICU</text>
+
+        <circle cx="28" cy="228" r="4" fill="#fbbf24"/>
+        <text x="42" y="232" fill="#e2e8f0">Operate</text>
+        <text x="474" y="232" fill="#64748b" text-anchor="end">PgBouncer · HA · CDC · PITR · REPACK</text>
+      </g>
+    </g>
+
+    <rect x="0.5" y="0.5" width="1279" height="319" rx="19.5" fill="none" stroke="#ffffff" stroke-opacity="0.08"/>
+  </g>
+</svg>

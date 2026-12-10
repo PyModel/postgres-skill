@@ -1,0 +1,46 @@
+{
+  "name": "@pymodel/postgres-skill",
+  "version": "2.3.0",
+  "description": "Evidence-driven PostgreSQL 15–19 best-practices agent skill (58 references) with zero-dependency npx installer/updater and skills.sh support",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/PyModel/postgres-skill.git"
+  },
+  "homepage": "https://github.com/PyModel/postgres-skill#readme",
+  "bugs": {
+    "url": "https://github.com/PyModel/postgres-skill/issues"
+  },
+  "keywords": [
+    "postgresql",
+    "postgres",
+    "postgresql-19",
+    "agent-skills",
+    "skills-sh",
+    "claude-code",
+    "codex",
+    "cursor",
+    "pi-agent"
+  ],
+  "bin": {
+    "postgres-skill": "bin/postgres-skill.mjs",
+    "postgres-best-practices": "bin/postgres-skill.mjs"
+  },
+  "files": [
+    "assets/banner.svg",
+    "bin/postgres-skill.mjs",
+    "skills/postgres-best-practices/SKILL.md",
+    "skills/postgres-best-practices/references/*.md",
+    "skills.sh.json",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/cli.test.mjs",
+    "check": "node --check bin/postgres-skill.mjs && python3 scripts/check_skill.py"
+  }
+}

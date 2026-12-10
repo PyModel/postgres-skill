@@ -1,0 +1,10 @@
+{
+  "groupings": [
+    {
+      "name": "PostgreSQL Engineering (PG 15–19)",
+      "skills": [
+        "postgres-best-practices"
+      ]
+    }
+  ]
+}
