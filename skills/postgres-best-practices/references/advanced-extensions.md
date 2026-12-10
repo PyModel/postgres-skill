@@ -74,7 +74,7 @@ WHERE issued_at >= now() - interval '30 days' GROUP BY customer_id;
 - `batch_size` (PG 14+) batches remote inserts; `async_capable` (PG 14+) lets Append scan several servers in parallel.
 - Without `use_remote_estimate`, run `ANALYZE billing.invoices` so the local planner has stats. PG 19 can import remote statistics instead of sampling rows (`import_stats 'true'` on the server or foreign table).
 - **PG 19:** a `READ ONLY` (and `DEFERRABLE`) local transaction now propagates to the remote session, so read-only transactions can no longer modify remote rows through postgres_fdw.
-- Remote work is **not** atomic with local work unless you use two-phase commit; treat cross-server writes as eventually consistent.
+- PostgreSQL 18 postgres_fdw cannot prepare a remote transaction for two-phase commit. Commit an outbox intent with the local change, apply remotely under a stable idempotency key, and reconcile ambiguous outcomes before retrying (see external-effects.md).
 
 ### Outdated Extension Habits to Retire
 

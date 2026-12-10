@@ -23,28 +23,37 @@ ALTER TABLE public.profiles ADD CONSTRAINT IF NOT EXISTS profiles_email_unique U
 ALTER TABLE public.profiles ADD CONSTRAINT profiles_email_unique UNIQUE (email);
 ```
 
-**Correct (build index concurrently, then attach constraint instantaneously):**
+**Online build and attach.** Serialize migrations for this table. This recipe expects a plain heap and a text email column with default collation and default B-tree ordering. Run with a bounded session lock timeout on a dedicated direct connection. A same-name invalid, partial, differently ordered or differently defined index requires inspection. Check dependencies and duplicate data before an authorized rebuild. If attachment fails after a successful build, retain the valid index and retry attachment.
 
+<!-- recipe: unique-email -->
 ```sql
--- Step 1 (outside any transaction block): online unique index build
-CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS profiles_email_uidx
-  ON public.profiles (email);
--- If it fails, it leaves an INVALID index: DROP INDEX CONCURRENTLY and retry.
+CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS profiles_email_unique ON public.profiles (email);
 
--- Step 2: idempotent metadata-only attachment with bounded lock wait (DO = one transaction)
 DO $$
+DECLARE idx oid := to_regclass('public.profiles_email_unique');
 BEGIN
+  SET LOCAL lock_timeout = '2s';
   IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint
-    WHERE conname = 'profiles_email_unique'
-      AND conrelid = 'public.profiles'::regclass
+    SELECT FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+    JOIN pg_am am ON am.oid = c.relam
+    JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attname = 'email'
+    JOIN pg_opclass op ON op.oid = i.indclass[0]
+    WHERE i.indexrelid = idx AND i.indrelid = 'public.profiles'::regclass
+      AND am.amname = 'btree' AND op.opcdefault AND op.opcintype = 'text'::regtype
+      AND i.indisunique AND i.indimmediate AND i.indisvalid AND i.indisready
+      AND NOT i.indnullsnotdistinct AND i.indnatts = 1 AND i.indnkeyatts = 1
+      AND i.indkey[0] = a.attnum AND i.indoption[0] = 0 AND i.indcollation[0] = a.attcollation
+      AND i.indpred IS NULL AND i.indexprs IS NULL
+  ) THEN RAISE EXCEPTION 'Inspect existing profiles_email_unique before proceeding'; END IF;
+  IF NOT EXISTS (
+    SELECT FROM pg_constraint WHERE conrelid = 'public.profiles'::regclass
+    AND conname = 'profiles_email_unique' AND contype = 'u' AND conindid = idx
+    AND NOT condeferrable AND convalidated
   ) THEN
-    SET LOCAL lock_timeout = '2s';
-    ALTER TABLE public.profiles
-      ADD CONSTRAINT profiles_email_unique UNIQUE USING INDEX profiles_email_uidx;
+    ALTER TABLE public.profiles ADD CONSTRAINT profiles_email_unique
+      UNIQUE USING INDEX profiles_email_unique;
   END IF;
 END $$;
--- Rollback: ALTER TABLE public.profiles DROP CONSTRAINT profiles_email_unique;  (drops the index too)
 ```
 
 *Always filter `pg_constraint` by BOTH `conname` AND `conrelid` — constraint names are only unique per table, not per database.*
@@ -66,7 +75,7 @@ ALTER TABLE public.orders VALIDATE CONSTRAINT orders_total_positive;
 -- Rollback: ALTER TABLE public.orders DROP CONSTRAINT IF EXISTS orders_total_positive;
 ```
 
-> **Never put `ADD ... NOT VALID` and `VALIDATE` in the same transaction.** The `ACCESS EXCLUSIVE` lock from the `ADD` is held until commit, so the validation scan runs while every read and write waits. Migration runners that wrap each file in one transaction (Flyway, Rails, Django, Alembic defaults) do exactly this: put `VALIDATE` in its own migration or disable the per-file transaction (`schema-zero-downtime-migrations.md`).
+> **Never put `ADD ... NOT VALID` and `VALIDATE` in the same transaction.** The `ACCESS EXCLUSIVE` lock from the `ADD` is held until commit, so the validation scan runs while every read and write waits. Migration runners that wrap each file in one transaction (Flyway, Rails, Django, Alembic defaults) do exactly this: put `VALIDATE` in its own migration file (`schema-zero-downtime-migrations.md`).
 
 ```sql
 -- NOT NULL on a large existing table — PostgreSQL 18+ (NOT NULL can be NOT VALID):

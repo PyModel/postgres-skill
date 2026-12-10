@@ -7,9 +7,9 @@ tags: migrations, ddl, locking, lock-timeout, zero-downtime, alter-table, expand
 
 ## Zero-Downtime Migrations and Lock-Safe DDL
 
-Most deploy-time Postgres outages are not slow DDL. They are **lock queue amplification**: an `ALTER TABLE` that needs `ACCESS EXCLUSIVE` waits behind one long reader, and every new read and write queues behind the `ALTER`. A 1 ms metadata change becomes a site outage. Bound every lock wait, keep each lock-taking step in its own short transaction, and never let a migration runner wrap the whole file in one transaction.
+Most deploy-time Postgres outages are not slow DDL. They are **lock queue amplification**: an `ALTER TABLE` that needs `ACCESS EXCLUSIVE` waits behind one long reader, and every new read and write queues behind the `ALTER`. A 1 ms metadata change becomes a site outage. Bound every lock wait, release strong locks before slow phases and keep ordinary small migrations atomic under the runner.
 
-### 1. The Lock Queue Trap (always `lock_timeout`, always inside `BEGIN`)
+### 1. The Lock Queue Trap (always `lock_timeout`, transaction-local or dedicated session)
 
 **Incorrect (unbounded lock wait; `SET LOCAL` outside a transaction is a no-op):**
 
@@ -148,14 +148,14 @@ ALTER TABLE orders VALIDATE CONSTRAINT orders_customer_fk;
 For renames, splits and rewriting type changes (`int` → `bigint`):
 
 1. **Expand:** add the new column (`id_v2 bigint`) plus a trigger or app dual-write.
-2. **Backfill:** small batches (1k-10k rows per tx, `SET LOCAL statement_timeout` inside each `BEGIN`), pausing for autovacuum and replica lag ([data-ctid-batch-processing.md](data-ctid-batch-processing.md)).
+2. **Backfill:** small batches (1k-10k rows per tx, `SET LOCAL statement_timeout` inside each `BEGIN`), pausing for autovacuum and replica lag ([online-backfills.md](online-backfills.md)).
 3. **Validate and index:** `CONCURRENTLY` indexes, `NOT VALID` → `VALIDATE` constraints.
 4. **Cut over:** switch reads/writes in an app deploy; rename only if needed, under `lock_timeout`.
 5. **Contract:** drop the old trigger, constraints and column in a later deploy, after the rollback window.
 
-### 6. Migration Tooling: Turn Off File-Wide Transactions
+### 6. Choose the transaction mode per migration
 
-Most runners wrap each file in one transaction. That breaks `CONCURRENTLY` outright and silently stretches `ACCESS EXCLUSIVE` across every later statement. Put each lock-taking step or `CONCURRENTLY` statement in its own file with wrapping disabled, and write explicit `BEGIN; SET LOCAL ...; COMMIT;` inside.
+Most runners wrap each file in one transaction. That protects transactional DDL and its history row together. Use separate atomic files for ADD and VALIDATE. When Goose owns the transaction omit literal BEGIN/COMMIT: use SET LOCAL and the DDL in the Up section. Apply NO TRANSACTION only to a file requiring top-level execution, for example one concurrent index build. Bound its waits with connection startup options on a dedicated connection.
 
 | Tool | Disable per-file transaction | Notes |
 |---|---|---|
@@ -170,17 +170,17 @@ Most runners wrap each file in one transaction. That breaks `CONCURRENTLY` outri
 
 **Lint in CI:** run `squawk` on every migration file. It flags non-concurrent index builds, missing `lock_timeout`, volatile defaults, `NOT NULL` adds and similar lock hazards before they reach production.
 
-**Retry with jittered backoff (wrapper around each step):**
+A standalone Goose Up file for an online build:
 
-```bash
-# Each step file contains BEGIN; SET LOCAL lock_timeout = '2s'; <DDL>; COMMIT;
-for attempt in 1 2 3 4 5 6; do
-  psql "$DIRECT_DSN" -v ON_ERROR_STOP=1 -f "$STEP" && break
-  [ "$attempt" -eq 6 ] && exit 1
-  sleep "$(awk -v a="$attempt" 'BEGIN { srand(); print 0.5 * 2^a + rand() * 2 }')"
-done
+<!-- recipe: goose-history -->
+```sql
+-- +goose NO TRANSACTION
+-- +goose Up
+CREATE INDEX CONCURRENTLY invoices_status_idx ON invoices(status);
 ```
 
-Retry only on `55P03` (lock_not_available) in app-level runners; any other error should fail the deploy. Before retrying, find the blocker with `pg_blocking_pids()` ([lock-modes-contention.md](lock-modes-contention.md)).
+**Failure and recovery.** In an atomic Goose migration, an error rolls back both DDL and version. Inspect the actual PostgreSQL error from the runner. Retry the whole migration only on a confirmed 55P03 lock failure and confirmed rollback, with jitter, a small attempt limit and an overall deadline. Propagate every other error. A disconnected COMMIT has an unknown outcome: reconnect to the same target and inspect history and postconditions first.
+
+In NO TRANSACTION mode, an invalid index or even a fully valid one can exist without a successful history row. Inspect the exact index definition, readiness, validity, dependencies and migration version. An unexpected definition stops the rollout. For a known orphaned build, repair under the runner's exclusive target lock, then rerun the original migration and verify the history row. Never blindly stamp the ledger. Keep applied migrations immutable. Choose compatible app rollback, a forward repair, compensation or rehearsed restore plus reconciliation according to project policy. Supply a Down only when permitted and its effects are reversible.
 
 Reference: [ALTER TABLE](https://www.postgresql.org/docs/current/sql-altertable.html), [Explicit Locking](https://www.postgresql.org/docs/current/explicit-locking.html), [CREATE INDEX](https://www.postgresql.org/docs/current/sql-createindex.html), [REPACK](https://www.postgresql.org/docs/current/sql-repack.html)

@@ -108,7 +108,7 @@ Disable Transparent Huge Pages (THP) for PostgreSQL hosts. THP is a different me
 - **`work_mem`:** Per sort/hash operator, per parallel worker, per connection (`hash_mem_multiplier` defaults to `2.0`). Keep global `work_mem` conservative for OLTP and raise per-role or `SET LOCAL` for OLAP queries (`conn-limits.md`).
 - **`maintenance_work_mem` vs `autovacuum_work_mem`:** `maintenance_work_mem` can safely be higher (e.g. `512MB`–`2GB`) for infrequent manual `CREATE INDEX`/`VACUUM`, but cap background workers with `autovacuum_work_mem` so `autovacuum_max_workers × maintenance_work_mem` cannot trigger an OOM spike.
 - **`random_page_cost`:** Default `4.0` assumes spinning HDDs! On SSD/NVMe/cloud volumes, lowering to **`1.1`–`1.5`** prevents the planner from unfairly rejecting valid index scans in favor of `Seq Scan`.
-- **Fix the query first:** Missing indexes and bad estimates cost 100x; memory tweaks recover 10–30%. Change one knob at a time and verify via `EXPLAIN (ANALYZE, BUFFERS)`.
+- **Fix the query first:** Inspect access paths and row estimates before attributing a slowdown to memory. Change one knob at a time and verify via `EXPLAIN (ANALYZE, BUFFERS)`.
 
 ### Host-Level OS Signals, Logging Baseline & Stats Safety
 
@@ -117,6 +117,6 @@ PostgreSQL views cannot report OS saturation — monitor host metrics alongside 
 - **Memory / OOM:** Any sustained swap degrades latency sharply; check kernel OOM kills via `dmesg -T | grep -i "killed process"`.
 - **CPU & Storage:** VM CPU steal >10%, `iostat -x` showing `%util = 100%` or `await > 10ms`, disk >80% (warning) / >90% (critical — `VACUUM` and writes risk failure), and inode exhaustion (`df -i`).
 - **Logging baseline:** Set `log_min_duration_statement` (OLTP `500ms`–`2s`, analytics `30s`–`60s`), `log_checkpoints = on` (default PG 15+), `log_lock_waits = on` (default PG 19+), and `log_temp_files = 0` (or a small MB threshold) to catch spills early.
-- **Stats resets:** Cumulative stats survive clean restarts (PG 15+); check `stats_reset` before trusting zero-scan verdicts, prefer external metric snapshots over resetting, and **always confirm with a human before calling `pg_stat_reset()` or `pg_stat_statements_reset()`**.
+- **Stats resets:** Cumulative stats survive clean restarts (PG 15+); check `stats_reset` before trusting zero-scan verdicts, prefer external metric snapshots over resetting, and **verify authorization covers the scope before calling `pg_stat_reset()` or `pg_stat_statements_reset()`**.
 
 Reference: [Resource Consumption](https://www.postgresql.org/docs/current/runtime-config-resource.html), [pg_stat_io](https://www.postgresql.org/docs/current/monitoring-stats.html#MONITORING-PG-STAT-IO-VIEW), [pg_buffercache](https://www.postgresql.org/docs/current/pgbuffercache.html), [pg_aios (PG 18)](https://www.postgresql.org/docs/current/view-pg-aios.html), [Huge Pages](https://www.postgresql.org/docs/current/kernel-resources.html#LINUX-HUGE-PAGES)

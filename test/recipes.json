@@ -1,0 +1,335 @@
+[
+  {
+    "id": "purge",
+    "source": "advanced-functions-triggers-notify.md#purge",
+    "kind": "positive",
+    "majors": [
+      15,
+      16,
+      17,
+      18,
+      19
+    ],
+    "extensions": [],
+    "role": "disposable fixture owner",
+    "shape": "ordinary and two physical partitions sharing CTIDs",
+    "transaction": "top-level CALL",
+    "prerequisites": "isolated fixture described by shape",
+    "outcome": "only expired rows removed",
+    "verify": "python3 scripts/test_recipes.py --major 18 --case purge"
+  },
+  {
+    "id": "unique-email",
+    "source": "schema-constraints.md#unique-email",
+    "kind": "positive",
+    "majors": [
+      15,
+      16,
+      17,
+      18,
+      19
+    ],
+    "extensions": [],
+    "role": "disposable fixture owner",
+    "shape": "public.profiles(email text)",
+    "transaction": "top-level concurrent build then atomic attach",
+    "prerequisites": "isolated fixture described by shape",
+    "outcome": "rerun and interrupted build leave one validated pair; incompatible index rejected",
+    "verify": "python3 scripts/test_recipes.py --major 18 --case unique-email"
+  },
+  {
+    "id": "login-path",
+    "source": "security-privileges.md#login-path",
+    "kind": "positive",
+    "majors": [
+      15,
+      16,
+      17,
+      18,
+      19
+    ],
+    "extensions": [],
+    "role": "database administrator then app_login",
+    "shape": "real app_login inherits app_runtime; database mydb",
+    "transaction": "session startup",
+    "prerequisites": "isolated fixture described by shape",
+    "outcome": "fresh login sees the configured path",
+    "verify": "python3 scripts/test_recipes.py --major 18 --case login-path"
+  },
+  {
+    "id": "team-policy",
+    "source": "security-rls-performance.md#team-policy",
+    "kind": "positive",
+    "majors": [
+      15,
+      16,
+      17,
+      18,
+      19
+    ],
+    "extensions": [],
+    "role": "app_migrator then app_login",
+    "shape": "orders and private team memberships owned by app_migrator",
+    "transaction": "atomic DDL then transaction-local caller context",
+    "prerequisites": "isolated fixture described by shape",
+    "outcome": "member reads/inserts; missing or unauthorized context rejected",
+    "verify": "python3 scripts/test_recipes.py --major 18 --case team-policy"
+  },
+  {
+    "id": "message-union",
+    "source": "query-pitfalls-and-stats.md#message-union",
+    "kind": "positive",
+    "majors": [
+      15,
+      16,
+      17,
+      18,
+      19
+    ],
+    "extensions": [],
+    "role": "disposable fixture owner",
+    "shape": "messages containing NULLs, self-addressing and timestamp ties",
+    "transaction": "single prepared statement",
+    "prerequisites": "isolated fixture described by shape",
+    "outcome": "ordered result equals the OR predicate",
+    "verify": "python3 scripts/test_recipes.py --major 18 --case message-union"
+  },
+  {
+    "id": "duplicate-index",
+    "source": "query-index-maintenance-hot.md#duplicate-index",
+    "kind": "positive",
+    "majors": [
+      15,
+      16,
+      17,
+      18,
+      19
+    ],
+    "extensions": [],
+    "role": "disposable fixture owner",
+    "shape": "plain, primary, unique and NULLS NOT DISTINCT indexes",
+    "transaction": "catalog read",
+    "prerequisites": "isolated fixture described by shape",
+    "outcome": "only equivalent plain indexes grouped",
+    "verify": "python3 scripts/test_recipes.py --major 18 --case duplicate-index"
+  },
+  {
+    "id": "fk-index",
+    "source": "schema-foreign-key-indexes.md#fk-index",
+    "kind": "positive",
+    "majors": [
+      15,
+      16,
+      17,
+      18,
+      19
+    ],
+    "extensions": [],
+    "role": "disposable fixture owner",
+    "shape": "child FK with unrelated partial predicate",
+    "transaction": "catalog read",
+    "prerequisites": "isolated fixture described by shape",
+    "outcome": "partial flagged; complete index qualifies",
+    "verify": "python3 scripts/test_recipes.py --major 18 --case fk-index"
+  },
+  {
+    "id": "backfill",
+    "source": "online-backfills.md#backfill",
+    "kind": "positive",
+    "majors": [
+      15,
+      16,
+      17,
+      18,
+      19
+    ],
+    "extensions": [],
+    "role": "disposable fixture owner",
+    "shape": "positive immutable item IDs and durable progress row",
+    "transaction": "one transaction per 500 rows",
+    "prerequisites": "isolated fixture described by shape",
+    "outcome": "resume at checkpoint; new values preserved",
+    "verify": "python3 scripts/test_recipes.py --major 18 --case backfill"
+  },
+  {
+    "id": "lookup-race",
+    "source": "data-upsert.md#lookup-race",
+    "kind": "positive",
+    "majors": [
+      15,
+      16,
+      17,
+      18
+    ],
+    "extensions": [],
+    "role": "disposable fixture owner",
+    "shape": "unique slug with overlapping inserts",
+    "transaction": "two READ COMMITTED sessions",
+    "prerequisites": "isolated fixture described by shape",
+    "outcome": "empty at old snapshot; visible on fresh lookup",
+    "verify": "python3 scripts/test_recipes.py --major 18 --case lookup-race"
+  },
+  {
+    "id": "merge-race",
+    "source": "data-upsert.md#merge-race",
+    "kind": "positive",
+    "majors": [
+      17,
+      18,
+      19
+    ],
+    "extensions": [],
+    "role": "disposable fixture owner",
+    "shape": "unique SKU with concurrent insert; PG17+ RETURNING",
+    "transaction": "two READ COMMITTED sessions",
+    "prerequisites": "isolated fixture described by shape",
+    "outcome": "MERGE raises unique violation",
+    "verify": "python3 scripts/test_recipes.py --major 18 --case merge-race"
+  },
+  {
+    "id": "goose-history",
+    "source": "schema-zero-downtime-migrations.md#goose-history",
+    "kind": "positive",
+    "majors": [
+      15,
+      16,
+      17,
+      18,
+      19
+    ],
+    "extensions": [],
+    "role": "migration owner",
+    "shape": "target-local Goose ledger and disposable schema",
+    "transaction": "runner default and NO TRANSACTION",
+    "prerequisites": "Docker and Goose 3.30.2 on PATH",
+    "outcome": "atomic failure rolls back; partial build inspected and recovered",
+    "verify": "python3 scripts/test_recipes.py --major 18 --case goose-history"
+  },
+  {
+    "id": "selective-restore",
+    "source": "ops-backup-pitr.md#selective-restore",
+    "kind": "positive",
+    "majors": [
+      15,
+      16,
+      17,
+      18,
+      19
+    ],
+    "extensions": [],
+    "role": "disposable fixture owner",
+    "shape": "same table name in two schemas",
+    "transaction": "custom archive to separate database",
+    "prerequisites": "isolated fixture described by shape",
+    "outcome": "only selected schema/table restored",
+    "verify": "python3 scripts/test_recipes.py --major 18 --case selective-restore"
+  },
+  {
+    "id": "pgx-transaction",
+    "source": "go-pgx-sqlc.md#pgx-transaction",
+    "kind": "template",
+    "majors": [
+      15,
+      16,
+      17,
+      18,
+      19
+    ],
+    "extensions": [],
+    "role": "runtime login",
+    "shape": "sqlc-generated db.Queries and real application schema",
+    "transaction": "caller owned",
+    "prerequisites": "Go 1.21+, pgx/v5, generated sqlc package",
+    "outcome": "adapt and compile against application",
+    "verify": null
+  },
+  {
+    "id": "check-then-insert",
+    "source": "data-upsert.md#check-then-insert",
+    "kind": "anti-pattern",
+    "majors": [
+      15,
+      16,
+      17,
+      18,
+      19
+    ],
+    "extensions": [],
+    "role": "disposable fixture owner",
+    "shape": "unprotected lookup then insert",
+    "transaction": "two statements",
+    "prerequisites": "isolated fixture described by shape",
+    "outcome": "illustrates a race",
+    "verify": null
+  },
+  {
+    "id": "range-predicate",
+    "source": "query-pitfalls-and-stats.md#range-predicate",
+    "kind": "fragment",
+    "majors": [
+      15,
+      16,
+      17,
+      18,
+      19
+    ],
+    "extensions": [],
+    "role": "disposable fixture owner",
+    "shape": "predicate alternatives without a SELECT",
+    "transaction": "fragment",
+    "prerequisites": "isolated fixture described by shape",
+    "outcome": "embed the selected predicate in caller query",
+    "verify": null
+  },
+  {
+    "id": "snapshot-handoff",
+    "source": "replication-logical-cdc.md#snapshot-handoff",
+    "kind": "positive",
+    "majors": [
+      18
+    ],
+    "extensions": [],
+    "role": "disposable replication administrator",
+    "shape": "fenced target and keyed published seed table",
+    "transaction": "persistent replication connection across snapshot dump",
+    "prerequisites": "isolated server with wal_level=logical",
+    "outcome": "updates before and after subscription attach arrive exactly once by key",
+    "verify": "python3 scripts/test_recipes.py --major 18 --case snapshot-handoff"
+  },
+  {
+    "id": "sequence-handoff",
+    "source": "replication-logical-cdc.md#sequence-handoff",
+    "kind": "positive",
+    "majors": [
+      15,
+      16,
+      17,
+      18,
+      19
+    ],
+    "extensions": [],
+    "role": "disposable replication administrator",
+    "shape": "explicit fenced descending or uncalled sequence",
+    "transaction": "dedicated sessions without cached values",
+    "prerequisites": "isolated server with wal_level=logical",
+    "outcome": "next value at target matches frozen source state",
+    "verify": "python3 scripts/test_recipes.py --major 18 --case sequence-handoff"
+  },
+  {
+    "id": "slot-readiness",
+    "source": "replication-physical-ha.md#slot-readiness",
+    "kind": "positive",
+    "majors": [
+      17,
+      18,
+      19
+    ],
+    "extensions": [],
+    "role": "disposable replication administrator",
+    "shape": "expected slot name absent from failover candidate",
+    "transaction": "catalog read",
+    "prerequisites": "isolated server with wal_level=logical",
+    "outcome": "missing slot reported",
+    "verify": "python3 scripts/test_recipes.py --major 18 --case slot-readiness"
+  }
+]

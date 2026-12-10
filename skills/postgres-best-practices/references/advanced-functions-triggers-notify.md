@@ -17,17 +17,27 @@ Server-side code runs inside every statement that touches it. A wrong volatility
 | Returns | Value / set / table | Nothing (or `OUT`/`INOUT` params) |
 | Transaction control | **Never** (`COMMIT` errors) | `COMMIT` / `ROLLBACK` [`AND CHAIN`] allowed |
 
+Run from a direct autocommit session with DELETE and row-lock privileges on an ordinary or partitioned events table. Use READ COMMITTED, a fixed cutoff and a positive batch size. Each batch locks matching rows and identifies them within their physical leaf in the same statement. Keep concurrent DDL fenced. A writer can introduce a new expired row after the final scan, so schedule another sweep or fence writers for an exact completion boundary.
+
+<!-- recipe: purge -->
 ```sql
 -- Batch purge that commits per chunk (keeps locks and snapshots short)
 CREATE OR REPLACE PROCEDURE purge_old_events(batch int DEFAULT 5000)
 LANGUAGE plpgsql
 AS $$
-DECLARE n int;
+DECLARE
+  n int;
+  cutoff timestamptz := now() - interval '90 days';
 BEGIN
+  IF batch IS NULL OR batch <= 0 THEN RAISE EXCEPTION 'positive batch required'; END IF;
   LOOP
-    DELETE FROM events
-    WHERE ctid = ANY (ARRAY(SELECT ctid FROM events
-                            WHERE created_at < now() - interval '90 days' LIMIT batch));
+    WITH victims AS MATERIALIZED (
+      SELECT tableoid, ctid FROM events
+      WHERE created_at < cutoff
+      ORDER BY tableoid, ctid LIMIT batch FOR UPDATE
+    )
+    DELETE FROM events e USING victims v
+    WHERE e.tableoid = v.tableoid AND e.ctid = v.ctid AND e.created_at < cutoff;
     GET DIAGNOSTICS n = ROW_COUNT;
     EXIT WHEN n = 0;
     COMMIT;  -- legal only in CALL from top level (not inside BEGIN ... COMMIT, not under SELECT)

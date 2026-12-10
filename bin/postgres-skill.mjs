@@ -13,25 +13,32 @@ const SKILL_NAME = 'postgres-best-practices';
 const SKILL_SRC = path.join(PKG_ROOT, 'skills', SKILL_NAME);
 const PKG_JSON = JSON.parse(fs.readFileSync(path.join(PKG_ROOT, 'package.json'), 'utf8'));
 const META_FILE = '.postgres-skill-meta.json';
-const SKILLS_SH_CLI = 'skills@1.7.4';
+const SKILLS_SH_CLI = 'skills@1.10.1';
 
 const KNOWN_AGENTS = {
   'claude-code': '.claude/skills',
-  antigravity: '.gemini/antigravity/skills',
-  'antigravity-cli': '.gemini/antigravity-cli/skills',
+  antigravity: '.gemini/config/skills',
+  'antigravity-ide': '.gemini/config/skills',
+  'antigravity-cli': '.gemini/config/skills',
   codex: '.codex/skills',
   cursor: '.cursor/skills',
   opencode: '.config/opencode/skills',
   cline: '.cline/skills',
-  windsurf: '.windsurf/skills',
+  windsurf: '.codeium/windsurf/skills',
   copilot: '.copilot/skills',
   pi: '.pi/agent/skills',
   omp: '.omp/agent/skills',
 };
 
+const LEGACY_DIRS = {
+  antigravity: '.gemini/antigravity/skills',
+  'antigravity-cli': '.gemini/antigravity-cli/skills',
+};
+
 const DEFAULT_FALLBACK_AGENTS = ['claude-code', 'codex', 'cursor', 'pi'];
-const PROJECT_AGENTS = { 'claude-code': '.claude/skills', cursor: '.cursor/skills' };
-const COPY_SKIP = new Set(['.git', '.DS_Store', '__pycache__', META_FILE]);
+const PROJECT_AGENTS = { windsurf: '.windsurf/skills', 'claude-code': '.claude/skills', cursor: '.cursor/skills',
+  antigravity: '.agents/skills', 'antigravity-cli': '.agents/skills', 'antigravity-ide': '.agents/skills' };
+
 
 function getHome() {
   return process.env.HOME || os.homedir();
@@ -40,16 +47,18 @@ function getHome() {
 function lstatOrNull(p) {
   try {
     return fs.lstatSync(p);
-  } catch {
-    return null;
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
   }
 }
 
 function safeRealpath(p) {
   try {
     return fs.realpathSync(p);
-  } catch {
-    return path.resolve(p);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return path.join(safeRealpath(path.dirname(p)), path.basename(p));
   }
 }
 
@@ -67,7 +76,7 @@ function sha256Tree(dir) {
   function visit(cur, prefix) {
     const entries = fs.readdirSync(cur, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
-      if (COPY_SKIP.has(entry.name)) continue;
+      if (!prefix && entry.name === META_FILE) continue;
       const full = path.join(cur, entry.name);
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
@@ -79,6 +88,8 @@ function sha256Tree(dir) {
         hash.update(`F:${rel}\n`);
         hash.update(fs.readFileSync(full));
         hash.update('\n');
+      } else {
+        hash.update(`S:${rel}\n`);
       }
     }
   }
@@ -88,7 +99,7 @@ function sha256Tree(dir) {
 
 function readMeta(dir) {
   const p = path.join(dir, META_FILE);
-  if (!fs.existsSync(p)) return null;
+  if (!lstatOrNull(p)?.isFile()) return null;
   try {
     return JSON.parse(fs.readFileSync(p, 'utf8'));
   } catch {
@@ -102,7 +113,7 @@ function detectAgentDirs(baseRoot, isGlobal, explicitAgents) {
   if (explicitAgents.length > 0) {
     for (const agent of explicitAgents) {
       const rel = table[agent];
-      if (!rel) {
+      if (!Object.hasOwn(table, agent)) {
         console.error(`ERROR: Unknown agent "${agent}". Valid: ${Object.keys(KNOWN_AGENTS).join(', ')}`);
         process.exit(1);
       }
@@ -112,13 +123,15 @@ function detectAgentDirs(baseRoot, isGlobal, explicitAgents) {
   }
   if (!isGlobal) {
     for (const [agent, rel] of Object.entries(PROJECT_AGENTS)) {
+      if (agent === 'windsurf' && !fs.existsSync(path.join(baseRoot, '.windsurf'))) continue;
       dirs.set(agent, path.join(baseRoot, rel));
     }
     return dirs;
   }
   for (const [agent, rel] of Object.entries(KNOWN_AGENTS)) {
     const full = path.join(baseRoot, rel);
-    if (fs.existsSync(full) || fs.existsSync(path.dirname(full))) dirs.set(agent, full);
+    const legacy = agent === 'windsurf' ? '.windsurf/skills' : LEGACY_DIRS[agent];
+    if (fs.existsSync(full) || fs.existsSync(path.dirname(full)) || (legacy && fs.existsSync(path.join(baseRoot, legacy)))) dirs.set(agent, full);
   }
   if (dirs.size === 0) {
     for (const agent of DEFAULT_FALLBACK_AGENTS) {
@@ -126,122 +139,6 @@ function detectAgentDirs(baseRoot, isGlobal, explicitAgents) {
     }
   }
   return dirs;
-}
-
-function copySkillDir(destDir, skill, digest) {
-  const staging = `${destDir}.tmp-${process.pid}-${Date.now()}`;
-  fs.rmSync(staging, { recursive: true, force: true });
-  fs.cpSync(SKILL_SRC, staging, {
-    recursive: true,
-    force: true,
-    filter: (src) => !COPY_SKIP.has(path.basename(src)),
-  });
-  const meta = {
-    package: PKG_JSON.name,
-    packageVersion: PKG_JSON.version,
-    skill: skill.name,
-    skillVersion: skill.version,
-    digest,
-    updatedAt: new Date().toISOString(),
-  };
-  fs.writeFileSync(path.join(staging, META_FILE), `${JSON.stringify(meta, null, 2)}\n`, 'utf8');
-  fs.rmSync(destDir, { recursive: true, force: true });
-  fs.renameSync(staging, destDir);
-}
-
-function installCanonical(canonicalBase, opts) {
-  const skill = getSkillMeta();
-  const dest = path.join(canonicalBase, SKILL_NAME);
-  const st = lstatOrNull(dest);
-  const srcDigest = sha256Tree(SKILL_SRC);
-
-  if (opts.symlinkSource) {
-    if (PKG_ROOT.includes(`${path.sep}_npx${path.sep}`) || PKG_ROOT.includes('/_npx/')) {
-      console.error(`ERROR: --symlink-source refused from ephemeral _npx cache (${PKG_ROOT}).`);
-      process.exit(1);
-    }
-    if (st && !st.isSymbolicLink() && st.isDirectory()) {
-      console.error(`ERROR: Refusing to replace existing real directory: ${dest}`);
-      process.exit(1);
-    }
-    if (opts.dryRun) {
-      console.log(`[dry-run] symlink ${dest} -> ${SKILL_SRC}`);
-      return { dest, status: 'linked-source', skill };
-    }
-    fs.mkdirSync(canonicalBase, { recursive: true });
-    if (st) fs.unlinkSync(dest);
-    fs.symlinkSync(SKILL_SRC, dest);
-    return { dest, status: 'linked-source', skill };
-  }
-
-  if (st?.isSymbolicLink()) {
-    const target = safeRealpath(dest);
-    if (target === safeRealpath(SKILL_SRC)) {
-      return { dest, status: 'linked-source', skill };
-    }
-    if (!opts.force) {
-      console.error(`ERROR: Canonical path ${dest} is a symlink to ${target}. Pass --force to replace.`);
-      process.exit(1);
-    }
-    if (!opts.dryRun) fs.unlinkSync(dest);
-  }
-
-  const prevDigest = st?.isDirectory() && !st.isSymbolicLink() ? sha256Tree(dest) : null;
-  const status = !prevDigest ? 'installed' : prevDigest === srcDigest ? 'up-to-date' : 'updated';
-
-  if (opts.dryRun) {
-    console.log(`[dry-run] ${status} ${SKILL_NAME} (${skill.version}) -> ${dest}`);
-    return { dest, status, skill };
-  }
-  if (status !== 'up-to-date' || !readMeta(dest)) {
-    fs.mkdirSync(canonicalBase, { recursive: true });
-    copySkillDir(dest, skill, srcDigest);
-  }
-  return { dest, status, skill };
-}
-
-function linkIntoAgentDir(canonicalDest, agentSkillsDir, opts) {
-  if (safeRealpath(agentSkillsDir) === safeRealpath(path.dirname(canonicalDest))) {
-    return { status: 'skipped-canonical' };
-  }
-  const linkPath = path.join(agentSkillsDir, SKILL_NAME);
-  const relTarget = path.relative(agentSkillsDir, canonicalDest);
-  const st = lstatOrNull(linkPath);
-
-  if (st && !st.isSymbolicLink()) {
-    console.error(`ERROR: Refusing to overwrite existing real path (not a symlink): ${linkPath}`);
-    process.exit(1);
-  }
-  if (st?.isSymbolicLink()) {
-    const existingRaw = fs.readlinkSync(linkPath);
-    const resolvedExisting = path.resolve(agentSkillsDir, existingRaw);
-    const pointsHere =
-      resolvedExisting === path.resolve(canonicalDest) ||
-      safeRealpath(linkPath) === safeRealpath(canonicalDest);
-    if (!pointsHere && !opts.force) {
-      console.error(`ERROR: Existing symlink ${linkPath} points to ${existingRaw} (not ${relTarget}). Pass --force to replace.`);
-      process.exit(1);
-    }
-    if (pointsHere && existingRaw === relTarget && fs.existsSync(path.join(linkPath, 'SKILL.md'))) {
-      return { status: 'unchanged', linkPath, relTarget };
-    }
-    if (opts.dryRun) {
-      console.log(`[dry-run] relink ${linkPath} -> ${relTarget}`);
-      return { status: 'linked', linkPath, relTarget };
-    }
-    fs.unlinkSync(linkPath);
-  } else if (opts.dryRun) {
-    console.log(`[dry-run] link ${linkPath} -> ${relTarget}`);
-    return { status: 'linked', linkPath, relTarget };
-  }
-
-  fs.mkdirSync(agentSkillsDir, { recursive: true });
-  fs.symlinkSync(relTarget, linkPath);
-  if (!fs.existsSync(path.join(linkPath, 'SKILL.md'))) {
-    console.error(`ERROR: Broken skill link (SKILL.md not readable): ${linkPath} -> ${relTarget}`);
-    process.exit(1);
-  }
-  return { status: 'linked', linkPath, relTarget };
 }
 
 function parseArgs(args) {
@@ -261,6 +158,8 @@ function parseArgs(args) {
     else if (a === '-g' || a === '--global') opts.global = true;
     else if (a === '-p' || a === '--project') opts.global = false;
     else if (a === '--symlink-source') opts.symlinkSource = true;
+    else if (a === '--replace') opts.replace = true;
+    else if (a === '--strict') opts.strict = true;
     else if (a === '--force') opts.force = true;
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--json') opts.json = true;
@@ -281,26 +180,192 @@ function parseArgs(args) {
   return opts;
 }
 
-function runInstall(args) {
-  const opts = parseArgs(args);
-  const baseRoot = opts.global ? getHome() : process.cwd();
-  const canonicalBase = path.join(baseRoot, '.agents', 'skills');
-  const agentDirs = detectAgentDirs(baseRoot, opts.global, opts.agents);
-  const { dest, status, skill } = installCanonical(canonicalBase, opts);
-  console.log(`${status.padEnd(13)} ${SKILL_NAME} (${skill.version}, ${skill.refCount} refs) -> ${dest}`);
-  for (const [agent, dir] of agentDirs) {
-    const res = linkIntoAgentDir(dest, dir, opts);
-    if (res.status === 'linked') console.log(`  linked [${agent}]: ${res.linkPath} -> ${res.relTarget}`);
+function targets(opts, all = false) {
+  const base = opts.global ? getHome() : process.cwd();
+  const manager = path.join(base, '.agents');
+  const dest = path.join(manager, 'skills', SKILL_NAME);
+  const agents = all ? Object.keys(KNOWN_AGENTS) : opts.agents;
+  const dirs = detectAgentDirs(base, opts.global, agents);
+  const legacyDirs = Object.entries(opts.global ? { ...LEGACY_DIRS, windsurf: '.windsurf/skills' } : LEGACY_DIRS)
+    .filter(([agent]) => !opts.agents.length || opts.agents.includes(agent))
+    .map(([, rel]) => path.join(base, rel));
+  return { manager, dest, dirs, legacyDirs };
+}
+
+function canonicalState(dest, digest) {
+  const st = lstatOrNull(dest);
+  if (!st) return 'absent';
+  if (safeRealpath(dest) === safeRealpath(SKILL_SRC)) return 'source';
+  if (!st.isDirectory()) return 'foreign';
+  const meta = readMeta(dest);
+  if (meta?.package !== PKG_JSON.name || meta.skill !== SKILL_NAME) return 'foreign';
+  const installed = sha256Tree(dest);
+  if (meta.digest !== installed) return 'modified';
+  return installed === digest ? 'ok' : 'outdated';
+}
+
+function linkState(dir, dest) {
+  // Directory symlinks are common when several agents share their skill store.
+  if (safeRealpath(dir) === safeRealpath(path.dirname(dest))) return 'canonical';
+  const link = path.join(dir, SKILL_NAME);
+  const st = lstatOrNull(link);
+  if (!st) return 'missing';
+  if (!st.isSymbolicLink()) return 'conflict';
+  const firstHop = path.resolve(safeRealpath(dir), fs.readlinkSync(link));
+  return firstHop === path.join(safeRealpath(path.dirname(dest)), SKILL_NAME) ? 'linked' : 'wrong-target';
+}
+
+function checkParents(dir, writable = false) {
+  const st = lstatOrNull(dir);
+  if (!st) return checkParents(path.dirname(dir), writable);
+  if (!fs.statSync(dir).isDirectory()) throw new Error(`Expected directory at ${dir}`);
+  if (writable) fs.accessSync(dir, fs.constants.W_OK | fs.constants.X_OK);
+}
+
+function preflight(opts, target, digest) {
+  checkParents(path.dirname(target.dest));
+  const state = canonicalState(target.dest, digest);
+  if ((state === 'modified' || state === 'foreign') && !opts.replace) {
+    throw new Error(`Refusing ${state} canonical install: ${target.dest}. Use --replace to retain a backup and replace it.`);
   }
-  console.log('\nDone. Reload skills in open agent sessions (/reload-skills, /reload, or restart).');
+  if (opts.symlinkSource && PKG_ROOT.split(path.sep).includes('_npx')) {
+    throw new Error('--symlink-source needs a persistent checkout.');
+  }
+  if (state !== 'source' && (state !== 'ok' || opts.symlinkSource)) {
+    checkParents(path.dirname(target.dest), true);
+  }
+  for (const dir of target.dirs.values()) {
+    checkParents(dir);
+    const status = linkState(dir, target.dest);
+    if (status === 'missing' || (status === 'wrong-target' && opts.force)) checkParents(dir, true);
+    if (status === 'conflict' || (status === 'wrong-target' && !opts.force)) {
+      throw new Error(`Agent path ${status}: ${path.join(dir, SKILL_NAME)}`);
+    }
+  }
+  return state;
+}
+
+function withLock(manager, fn) {
+  fs.mkdirSync(manager, { recursive: true });
+  const lock = path.join(manager, '.postgres-skill.lock');
+  const fd = fs.openSync(lock, 'wx', 0o600);
+  try {
+    fs.writeFileSync(fd, String(process.pid));
+    return fn();
+  } finally {
+    fs.closeSync(fd);
+    fs.unlinkSync(lock);
+  }
+}
+
+function replaceCanonical(target, opts, skill, digest, state) {
+  const { dest, manager } = target;
+  const stage = fs.mkdtempSync(path.join(manager, '.postgres-skill-stage-'));
+  const next = path.join(stage, 'next');
+  let previous;
+  try {
+    if (opts.symlinkSource) fs.symlinkSync(SKILL_SRC, next);
+    else {
+      fs.cpSync(SKILL_SRC, next, { recursive: true, verbatimSymlinks: true });
+      const meta = { package: PKG_JSON.name, packageVersion: PKG_JSON.version, skill: skill.name,
+        skillVersion: skill.version, digest, updatedAt: new Date().toISOString() };
+      fs.writeFileSync(path.join(next, META_FILE), JSON.stringify(meta, null, 2) + '\n');
+      if (sha256Tree(next) !== digest) throw new Error('Staged skill failed its digest check.');
+    }
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    if (state !== 'absent') {
+      previous = path.join(fs.mkdtempSync(path.join(manager, '.postgres-skill-previous-')), 'previous');
+      fs.renameSync(dest, previous);
+      console.log(`backup        ${previous}`);
+    }
+    try {
+      fs.renameSync(next, dest);
+    } catch (error) {
+      if (previous && !lstatOrNull(dest)) fs.renameSync(previous, dest);
+      throw error;
+    }
+  } finally {
+    fs.rmSync(stage, { recursive: true, force: true });
+  }
+}
+
+function install(opts) {
+  const target = targets(opts);
+  const skill = getSkillMeta();
+  const digest = sha256Tree(SKILL_SRC);
+  const plan = () => preflight(opts, target, digest);
+  const write = () => {
+    const state = plan();
+    const replace = state !== 'source' && (state !== 'ok' || opts.symlinkSource);
+    const status = replace ? (state === 'absent' ? 'installed' : 'updated') : 'up-to-date';
+    if (replace && !opts.dryRun) replaceCanonical(target, opts, skill, digest, state);
+    console.log(`${opts.dryRun ? '[dry-run] ' : ''}${status}  ${SKILL_NAME} -> ${target.dest}`);
+    for (const [agent, dir] of target.dirs) {
+      const current = linkState(dir, target.dest);
+      if (current === 'linked' || current === 'canonical') continue;
+      const link = path.join(dir, SKILL_NAME);
+      const relative = path.relative(safeRealpath(dir), path.join(safeRealpath(path.dirname(target.dest)), SKILL_NAME));
+      console.log(`  link [${agent}] ${link} -> ${relative}`);
+      if (opts.dryRun) continue;
+      fs.mkdirSync(dir, { recursive: true });
+      if (current === 'wrong-target' && opts.force) fs.unlinkSync(link);
+      fs.symlinkSync(relative, link);
+    }
+    const activeDirs = new Set([...target.dirs.values()].map(safeRealpath));
+    for (const dir of target.legacyDirs) {
+      if (!activeDirs.has(safeRealpath(dir))) unlinkManaged(dir, target.dest, opts.dryRun);
+    }
+  };
+  if (opts.dryRun) return write();
+  plan();
+  withLock(target.manager, write);
+}
+
+function unlinkManaged(dir, dest, dryRun) {
+  if (linkState(dir, dest) !== 'linked') return;
+  const link = path.join(dir, SKILL_NAME);
+  console.log(`unlink ${link}`);
+  if (!dryRun) fs.unlinkSync(link);
+}
+
+function runUninstall(args) {
+  const opts = parseArgs(args);
+  const whole = opts.agents.length === 0;
+  const target = targets(opts, whole);
+  const perform = () => {
+    const state = canonicalState(target.dest, sha256Tree(SKILL_SRC));
+    if (whole && ['foreign', 'modified'].includes(state)) {
+      throw new Error(`Preserving ${state} canonical tree. Move it to a backup yourself before removing.`);
+    }
+    for (const dir of [...target.dirs.values(), ...target.legacyDirs]) {
+      unlinkManaged(dir, target.dest, opts.dryRun);
+    }
+    const checkout = state === 'source' && !lstatOrNull(target.dest).isSymbolicLink();
+    if (whole && state !== 'absent' && !checkout) {
+      console.log(`remove ${target.dest}`);
+      if (!opts.dryRun) fs.rmSync(target.dest, { recursive: true });
+    }
+  };
+  if (opts.dryRun || !lstatOrNull(target.manager)) return perform();
+  withLock(target.manager, perform);
+}
+
+function runCheck(args) {
+  const opts = parseArgs(args);
+  const target = targets(opts);
+  const canonical = canonicalState(target.dest, sha256Tree(SKILL_SRC));
+  const agents = Object.fromEntries(Array.from(target.dirs, ([agent, dir]) => [agent, linkState(dir, target.dest)]));
+  const healthy = ['ok', 'source'].includes(canonical) && Object.values(agents).every(s => ['canonical', 'linked'].includes(s));
+  if (opts.json) console.log(JSON.stringify({ healthy, canonical, agents }));
+  else {
+    console.log(`${canonical}  ${SKILL_NAME}`);
+    for (const [agent, state] of Object.entries(agents)) console.log(`  ${state} [${agent}]`);
+  }
+  if (opts.strict && !healthy) process.exitCode = 1;
 }
 
 function runUpdate(args) {
   const opts = parseArgs(args);
-  const baseRoot = opts.global ? getHome() : process.cwd();
-  const canonicalBase = path.join(baseRoot, '.agents', 'skills');
-  const agentDirs = detectAgentDirs(baseRoot, opts.global, opts.agents);
-
   if (opts.pull && fs.existsSync(path.join(PKG_ROOT, '.git'))) {
     const gitArgs = ['-C', PKG_ROOT, 'pull', '--ff-only'];
     if (opts.dryRun) console.log(`[dry-run] git ${gitArgs.join(' ')}`);
@@ -310,89 +375,15 @@ function runUpdate(args) {
     }
   }
 
-  const { dest, status, skill } = installCanonical(canonicalBase, opts);
-  console.log(`${status.padEnd(13)} ${SKILL_NAME} (${skill.version}, ${skill.refCount} refs) -> ${dest}`);
-  for (const [agent, dir] of agentDirs) {
-    const res = linkIntoAgentDir(dest, dir, opts);
-    if (res.status === 'linked') console.log(`  relinked [${agent}]: ${res.linkPath} -> ${res.relTarget}`);
-  }
-
+  install(opts);
   if (opts.skillsSh) {
-    const cmdArgs = ['-y', SKILLS_SH_CLI, 'update', '-g', '-p'];
+    const cmdArgs = ['-y', SKILLS_SH_CLI, 'update', ...(opts.global ? ['-g'] : [])];
     if (opts.dryRun) console.log(`[dry-run] npx ${cmdArgs.join(' ')}`);
     else {
       const res = spawnSync('npx', cmdArgs, { stdio: 'inherit' });
       if (res.status !== 0) process.exit(res.status ?? 1);
     }
   }
-}
-
-function runUninstall(args) {
-  const opts = parseArgs(args);
-  const baseRoot = opts.global ? getHome() : process.cwd();
-  const canonical = path.join(baseRoot, '.agents', 'skills', SKILL_NAME);
-  const agentDirs = detectAgentDirs(baseRoot, opts.global, opts.agents);
-  const st = lstatOrNull(canonical);
-  if (!st) {
-    console.log(`absent        ${SKILL_NAME}`);
-    return;
-  }
-  const meta = st.isDirectory() && !st.isSymbolicLink() ? readMeta(canonical) : null;
-  const owned =
-    meta?.package === PKG_JSON.name ||
-    (st.isSymbolicLink() && safeRealpath(canonical).startsWith(safeRealpath(PKG_ROOT) + path.sep));
-  if (!owned && !opts.force) {
-    console.error(`ERROR: Refusing to remove ${canonical} (not installed by ${PKG_JSON.name}). Pass --force to override.`);
-    process.exit(1);
-  }
-  for (const [agent, dir] of agentDirs) {
-    const linkPath = path.join(dir, SKILL_NAME);
-    const lst = lstatOrNull(linkPath);
-    if (!lst?.isSymbolicLink()) continue;
-    const firstHop = path.resolve(dir, fs.readlinkSync(linkPath));
-    if (firstHop !== path.resolve(canonical)) continue;
-    if (opts.dryRun) console.log(`[dry-run] unlink [${agent}] ${linkPath}`);
-    else {
-      fs.unlinkSync(linkPath);
-      console.log(`unlinked      [${agent}] ${linkPath}`);
-    }
-  }
-  if (opts.dryRun) console.log(`[dry-run] remove ${canonical}`);
-  else {
-    fs.rmSync(canonical, { recursive: true, force: true });
-    console.log(`removed       ${canonical}`);
-  }
-}
-
-function runCheck(args) {
-  const opts = parseArgs(args);
-  const skill = getSkillMeta();
-  const baseRoot = opts.global ? getHome() : process.cwd();
-  const canonical = path.join(baseRoot, '.agents', 'skills', SKILL_NAME);
-  const st = lstatOrNull(canonical);
-  if (!st || !fs.existsSync(path.join(canonical, 'SKILL.md'))) {
-    console.log(`not installed ${SKILL_NAME}`);
-    return;
-  }
-  const outdated = sha256Tree(SKILL_SRC) !== sha256Tree(canonical);
-  console.log(
-    outdated
-      ? `outdated      ${SKILL_NAME} (run: npx -y github:PyModel/postgres-skill update -g)`
-      : `ok            ${SKILL_NAME} (${skill.version}, ${skill.refCount} refs)`,
-  );
-  let broken = 0;
-  for (const [agent, rel] of Object.entries(KNOWN_AGENTS)) {
-    const dir = path.join(baseRoot, rel);
-    if (!fs.existsSync(dir)) continue;
-    const linkPath = path.join(dir, SKILL_NAME);
-    const lst = lstatOrNull(linkPath);
-    if (!lst) console.log(`  not linked  [${agent}]: ${linkPath}`);
-    else if (!fs.existsSync(path.join(linkPath, 'SKILL.md'))) {
-      console.error(`  BROKEN      [${agent}]: ${linkPath}`);
-      broken++;
-    }
-  }
-  if (broken > 0) process.exit(1);
 }
 
 function printHelp() {
@@ -416,8 +407,10 @@ Options:
   -a, --agent <list>  Target specific agent(s): ${Object.keys(KNOWN_AGENTS).join(', ')}
   --symlink-source    Symlink canonical path to local repo checkout (refused from _npx)
   --pull              With update: fast-forward git checkout before syncing
-  --skills-sh         With update: also run npx ${SKILLS_SH_CLI} update -g -p
+  --skills-sh         With update: also run npx ${SKILLS_SH_CLI} update in selected scope
   --force             Replace symlinks pointing elsewhere (never deletes real agent dirs)
+  --replace           Back up and replace a foreign or modified canonical install
+  --strict --json     Machine-readable check; exit 1 for any unhealthy target
   --dry-run           Preview planned actions without writing
   -h, --help          Show help
   -v, --version       Show version`);
@@ -436,5 +429,5 @@ else if (cmd === 'list') {
 } else if (cmd === 'update') runUpdate(argv.slice(1));
 else if (cmd === 'uninstall' || cmd === 'remove') runUninstall(argv.slice(1));
 else if (cmd === 'check') runCheck(argv.slice(1));
-else if (cmd === 'install') runInstall(argv.slice(1));
-else runInstall(argv);
+else if (cmd === 'install') install(parseArgs(argv.slice(1)));
+else install(parseArgs(argv));

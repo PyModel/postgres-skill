@@ -25,22 +25,18 @@ WHERE id IN (1, 2);
 **Correct (explicitly lock rows in deterministic `ORDER BY id` order first):**
 
 ```sql
--- Lock in fixed PK order using FOR NO KEY UPDATE (avoids blocking child FK inserts!)
-WITH locked AS (
-  SELECT id FROM accounts
-  WHERE id IN ($1, $2)
-  ORDER BY id
-  FOR NO KEY UPDATE
-)
-UPDATE accounts a
-SET balance = a.balance + CASE a.id WHEN $1 THEN -$3 WHEN $2 THEN $3 END
-FROM locked
-WHERE a.id = locked.id;
+-- Supply two distinct existing IDs and a positive amount. Check both locks were acquired.
+BEGIN;
+SELECT id FROM accounts WHERE id IN ($1, $2) ORDER BY id FOR NO KEY UPDATE;
+-- Consume the complete result before issuing the update on this transaction.
+UPDATE accounts SET balance = balance + CASE id WHEN $1 THEN -$3 ELSE $3 END
+WHERE id IN ($1, $2);
+COMMIT;
 ```
 
 ### Other Common Deadlock Sources
 
-- **Multi-row batch `INSERT ... ON CONFLICT DO UPDATE` or `UPDATE FROM VALUES`:** Sort the input batch by the conflict/primary key in application code (or via `ORDER BY` in a subquery) before executing so concurrent batches lock keys in identical order!
+- **Multi-row batch `INSERT ... ON CONFLICT DO UPDATE` or `UPDATE FROM VALUES`:** For existing targets, pre-lock their immutable keys as above on every writer path. Sorted VALUES alone cannot control an UPDATE join plan. New keys have no row to lock: order insert inputs consistently and bound whole-transaction retries for 40P01 and 40001. Include trigger and FK locks in the order.
 - **Cross-table updates:** Always lock/update parent tables before child tables (or follow one canonical table order across the whole codebase).
 - **Parent `FOR UPDATE` vs child `INSERT`:** Use `FOR NO KEY UPDATE` instead of `FOR UPDATE` when primary/unique key columns aren't changing (`lock-isolation-and-mvcc.md`).
 

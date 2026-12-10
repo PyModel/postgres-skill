@@ -28,10 +28,11 @@ CREATE PUBLICATION app_pub FOR TABLE orders, customers, order_items;
 CREATE SUBSCRIPTION app_sub
   CONNECTION 'host=src.internal dbname=app user=replicator sslmode=verify-full'
   PUBLICATION app_pub;
--- Pre-seeded target (e.g., loaded via pg_dump/pg_restore): add WITH (copy_data = false)
+-- Default copy_data=true coordinates the initial copies and change stream.
 ```
 
-- **Peak replication slot sizing during initial sync:** Each subscription uses **1 permanent slot** plus up to **`max_sync_workers_per_subscription`** (default 2) **temporary slots** while copying tables in parallel (dropped once streaming begins). Size `max_replication_slots >= subscriptions + max_sync_workers_per_subscription + physical_slots + headroom` (and size `max_wal_senders`, `max_logical_replication_workers`, and `max_worker_processes` to match).
+- **Publisher capacity.** Sum all permanent logical/physical slots plus the peak concurrent table-sync slots across *all* subscribers and headroom. Budget WAL senders for active streams, sync workers, physical replicas and backups. Monitor retained WAL and slot validity throughout the copy.
+- **Subscriber capacity.** Budget apply leaders, concurrent table syncs across subscriptions, parallel apply workers (PG16+ with parallel streaming) and active sequence syncs (PG19) within max_logical_replication_workers. Allow another process for the launcher plus other workers in max_worker_processes. For replication origins, size max_replication_slots on PG15–17 or max_active_replication_origins on PG18+ for subscriptions and their concurrent syncs. Separately budget actual local slots, including the PG19 conflict-detection slot when retaining dead tuples.
 - **Privileges:** Creating subscriptions requires `pg_create_subscription` (PG 16+) or superuser.
 - **Output plugins:** Native logical replication uses built-in `pgoutput`; third-party CDC pipelines may use optional plugins such as `wal2json` on a manual logical slot (`pg_create_logical_replication_slot('slot', 'wal2json')`).
 
@@ -80,7 +81,7 @@ ALTER PUBLICATION app_pub ADD TABLE shipments;
 ALTER PUBLICATION app_pub DROP TABLE legacy_table;
 ALTER PUBLICATION app_pub SET (publish = 'insert, update');
 
--- Subscriber: pick up newly added tables (copy_data = false if pre-loaded)
+-- Subscriber: pick up newly added tables (use native initial sync unless section 9's seed contract is met)
 ALTER SUBSCRIPTION app_sub REFRESH PUBLICATION;
 ALTER SUBSCRIPTION app_sub SET PUBLICATION new_pub;
 ALTER SUBSCRIPTION app_sub DISABLE;
@@ -121,12 +122,15 @@ ALTER SUBSCRIPTION app_sub REFRESH SEQUENCES;
 
 **Pre-19 publisher (or extra safety): set sequences at cutover from the frozen source.**
 
+<!-- recipe: sequence-handoff -->
 ```sql
--- On the source after writes stop; run the generated statements on the target
-SELECT format('SELECT setval(%L, %s, true);',
-              quote_ident(schemaname) || '.' || quote_ident(sequencename), last_value + 1000)
-FROM pg_sequences WHERE last_value IS NOT NULL;
+-- Example for one inventoried sequence on the frozen source.
+SELECT format('SELECT setval(%L::regclass, %s, %L);',
+              'public.orders_id_seq', last_value, is_called)
+FROM public.orders_id_seq;
 ```
+
+Inventory every routed sequence and its consuming keys. Drain source and target sessions holding cached values. Compare increment, direction, bounds, cache and cycle settings, including uncalled sequences. Verify the next usable values against existing keys before applying the generated statements on the fenced target. Investigate drift or a cycling sequence separately.
 
 ### 6. PG 19 Additions and Their Traps
 
@@ -143,14 +147,15 @@ For multi-TB databases, turn an existing physical standby into a logical subscri
 ```bash
 # Target standby must be STOPPED; dry run first
 pg_createsubscriber -D /data/standby -P 'host=primary dbname=app user=postgres' \
-  -d app --publication=app_pub --subscription=app_sub --dry-run
+  -d app --publication=app_pub --subscription=app_sub --replication-slot=app_slot --dry-run
 ```
 
+- Use the matching major of the utility, publisher and physical standby (PG17+). Run as the standby data-directory OS owner, with exclusive control of its startup, a usable socket directory, and sufficient slots/senders/workers. Supply one database per -d, unique new object names per database, and a recovery timeout. After a clean dry run repeat without --dry-run, start the converted target and verify the expected tables, workers and marker before routing.
 - Source `wal_level`: `logical` on PG 17/18; `replica` or `logical` on PG 19.
 - No DDL on the source while it runs.
 - A failure after the promotion step means rebuilding the standby.
 - If the target is a **synchronous** standby, primary commits can stall while it runs.
-- Useful options: `-a/--all` (PG 18, all databases), `-T` (two-phase), `--clean=publications`.
+- Useful options: `-a/--all` (PG 18, all databases), `-T` (PG 18+, two-phase).
 
 **Logical decoding from a standby (PG 16+)** offloads CDC from the primary. Give the standby a `primary_slot_name` and `hot_standby_feedback = on`, or catalog cleanup on the primary invalidates its logical slots. Slots that survive failover: [replication-physical-ha.md](replication-physical-ha.md).
 
@@ -167,7 +172,7 @@ FROM pg_replication_slots WHERE slot_type = 'logical';
 SELECT s.subname, sr.srrelid::regclass AS table_name, sr.srsubstate AS state, sr.srsublsn
 FROM pg_subscription_rel sr
 JOIN pg_subscription s ON s.oid = sr.srsubid
-ORDER BY s.subname, table_name::text;
+ORDER BY s.subname, sr.srrelid::regclass::text;
 
 -- Subscriber: leader apply-worker lag (filters out PG 17+ parallel apply workers)
 SELECT s.subname, st.received_lsn, st.latest_end_lsn,
@@ -179,21 +184,31 @@ WHERE st.pid IS NOT NULL AND st.relid IS NULL
 
 -- Subscriber: apply/sync errors and conflict counters (confl_*, PG 18+;
 -- check server logs for the failing tuple/LSN details)
-SELECT subname, apply_error_count, sync_table_error_count, confl_insert_exists, confl_update_missing
-FROM pg_stat_subscription_stats;
+SELECT subname, apply_error_count,
+       coalesce(to_jsonb(st)->>'sync_table_error_count', to_jsonb(st)->>'sync_error_count') AS table_sync_errors,
+       to_jsonb(st)->>'confl_insert_exists' AS insert_conflicts,
+       to_jsonb(st)->>'confl_update_missing' AS missing_updates
+FROM pg_stat_subscription_stats st;
 ```
 
 An apply error (duplicate key, missing column) stops the stream and the publisher slot keeps growing. Fix the subscriber data, or skip one transaction with `ALTER SUBSCRIPTION app_sub SKIP (lsn = '0/14C0378')` (PG 15+, LSN from the log). Set `disable_on_error = true` (PG 15+) to avoid error loops. Keep subscriber tables read-only for the app (`app_readonly` grants) until cutover.
 
-### 9. Blue/Green Major Upgrade or Cloud Move Runbook
+### 9. Blue/green cutover with a continuous change stream
 
-1. **Prepare:** every table has a PK or replica identity, and the target runs the new version with the same extensions.
-2. **Schema:** `pg_dump --schema-only` to green (target-version `pg_dump`). **Defer non-PK index creation** on green until after initial data copy completes to dramatically speed up sync. Freeze DDL until cutover.
-3. **Subscribe:** create the publication on blue and the subscription on green (for multi-TB tables, seed via dump/restore and subscribe with `copy_data = false`, or use `pg_createsubscriber`), wait until every table in `pg_subscription_rel` reaches `'r'`, then build deferred indexes.
-4. **Verify:** compare approximate counts (`pg_stat_user_tables.n_live_tup`) while streaming; run full exact `count(*)` verification **only after stopping writes and draining lag to 0** (full scan per table). Run `amcheck` and `ANALYZE` on green, and rehearse app reads.
-5. **Cut over:** stop writes on blue (revoke `app_runtime` writes, or pause the pooler), wait for lag 0, sync sequences (section 5), point the app at green.
-6. **Rollback path:** before opening writes on green, drop green's subscription (or use `origin = none`, PG 16+, to avoid a replication loop), then create a reverse publication on green and a subscription on blue with `copy_data = false` so blue stays current.
-7. **Clean up** after the rollback window: drop subscriptions (this drops the remote slots) and decommission blue.
+1. Inventory publication membership, filters, replica identities, extensions and target schema. Use a distinct keyed barrier table per subscription so another stream cannot deliver the same marker. Fence DDL and keep green application writers off. Prefer the default native initial table synchronization into empty tables. PostgreSQL couples the copy snapshots and synchronization slots with the subscription's permanent slot.
+2. **Exported-snapshot seed alternative.** On a dedicated replication-protocol connection to the publisher database create a named persistent logical slot with pgoutput and snapshot export (see the PG18 protocol command below). Record its consistent point and snapshot name. Keep that connection open without issuing another command until `pg_dump --snapshot=NAME` has imported it (keeping it through dump completion is simple). Seed exactly the published projection and rows; a whole-table dump is only equivalent for full-table publications. Restore into empty target tables. Keep the unused slot valid with adequate WAL retention. Attach the subscription with `WITH (slot_name='seedslot', create_slot=false, copy_data=false)`. If the slot or snapshot is lost, restart the seed.
+3. **Write-fenced seed alternative.** Drain and fence all source writers *before* the seed snapshot, keep them fenced throughout restore and slot creation, then verify streaming before reopening. A later cutover-only freeze cannot repair an earlier gap. For same-major physical standbys see section 7.
+4. Verify the exact expected published table list is ready (`pg_subscription_rel.srsubstate = 'r'`) and workers are healthy. Fence all blue writers, including jobs, drain in-flight writes and commit a unique marker on blue. Wait with a deadline until that marker is visible on green for every relevant subscription. An idle lag display alone is insufficient.
+5. Under the fence, compare complete key coverage and values by key/range, published filters, money totals and application invariants. Sync and check sequences including cached or descending sequences. Stop on mismatch. Exercise reads and record the marker, differences and recovery point.
+6. **Reversible cutover.** With both sides still fenced, disable the forward subscription and wait for its workers to stop. Given verified equality, create the reverse publication and subscription with a fresh slot and `copy_data=false` *before* green accepts writes. Check reverse streaming with a distinct marker. Monitor retained WAL on the disabled forward slot and retire it when the reverse path is verified and its release is authorized. Keep the former writer fenced. To switch back, drain green, repeat the barrier, data and sequence checks on blue, stop reverse apply, and only then route writers to blue. If reverse replication is unavailable, record the reconciliation/restore requirement before accepting green writes.
+7. Retire subscriptions, retained slots and the old cluster after the authorized recovery window.
+
+On the PG18 database replication connection for the exported-snapshot method:
+
+<!-- recipe: snapshot-handoff -->
+```sql
+CREATE_REPLICATION_SLOT seedslot LOGICAL pgoutput (SNAPSHOT 'export');
+```
 
 ### 10. CDC, Bulk Copy and Sharding Ecosystem
 

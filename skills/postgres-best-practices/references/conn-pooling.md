@@ -1,7 +1,6 @@
 ---
 title: Use Connection Pooling for All Applications
 impact: CRITICAL
-impactDescription: Handles 10-100x more concurrent clients without backend process or snapshot contention
 tags: connection-pooling, pgbouncer, pgcat, supavisor, performance, scalability
 ---
 

@@ -1,7 +1,6 @@
 ---
 title: Choose the Right Index Type for the Access Pattern
 impact: HIGH
-impactDescription: 10-100x improvement when index access method and operator class match the query
 tags: indexes, btree, gin, gist, brin, hash, spgist, btree-gist, index-types
 ---
 
@@ -34,7 +33,7 @@ SELECT * FROM products WHERE attributes @> '{"color": "red"}';
 | **GIN** | JSONB (`@>`, `@?`, `@@`, `?`, `?|`, `?&`), arrays (`@>`, `&&`, `<@`, `=` — **NOT `= ANY`**!), `tsvector` (`@@`), `pg_trgm` (`LIKE '%x%'`, `%`) | Expensive writes; `fastupdate` pending-list flushes cause latency spikes (`query-index-maintenance-hot.md`); does not support `ORDER BY`. | `CREATE INDEX CONCURRENTLY ON docs USING gin (search_vector);` |
 | **GiST** | Range overlap/containment (`&&`, `@>`), PostGIS geometry, KNN nearest-neighbor (`<->`), exclusion & PG 18+ temporal constraints | Larger & slower than B-tree for plain scalar `=`; **requires `btree_gist`** when mixing scalar `=` with range/geometry columns. | `CREATE INDEX CONCURRENTLY ON bookings USING gist (stay_during);` |
 | **SP-GiST** | Non-balanced data: `inet`/`cidr`, quad-trees, k-d trees, radix text prefix | Specialized — confirm operator class matches your exact predicate first. | `CREATE INDEX CONCURRENTLY ON nets USING spgist (cidr_block);` |
-| **BRIN** | Huge (>10 GB) append-only tables physically ordered by the column (time-series `created_at`, monotonic `id`) | Tiny (~1000x smaller than B-tree) and **does not block HOT updates on PG 16+** (summarizing-index exemption; on PG 15 it does), but useless if `pg_stats.correlation` isn't near `1.0` or `-1.0` (updates/deletes destroy correlation). | `CREATE INDEX CONCURRENTLY ON events USING brin (created_at) WITH (pages_per_range = 32);` |
+| **BRIN** | Huge (>10 GB) append-only tables physically ordered by the column (time-series `created_at`, monotonic `id`) | Tiny and **does not block HOT updates on PG 16+** (summarizing-index exemption; on PG 15 it does), but useless if `pg_stats.correlation` isn't near `1.0` or `-1.0` (updates/deletes destroy correlation). | `CREATE INDEX CONCURRENTLY ON events USING brin (created_at) WITH (pages_per_range = 32);` |
 | **Hash** | Strict equality (`=`) on wide scalar values (long URLs, hashes) where range/sort is never needed | WAL-logged & crash-safe since PG 10, but no range, sort, unique constraint, or multi-column support; benchmark against B-tree before choosing. | `CREATE INDEX CONCURRENTLY ON sessions USING hash (token);` |
 
 ### Exclusion & Temporal Constraints (Requires `btree_gist` for Scalars)

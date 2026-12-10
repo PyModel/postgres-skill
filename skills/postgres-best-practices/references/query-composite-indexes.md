@@ -1,7 +1,6 @@
 ---
 title: Order Composite Index Columns Using Equality-Range-Sort and PG 18+ Skip Scan
 impact: HIGH
-impactDescription: 5-10x faster multi-column queries and fewer redundant indexes
 tags: indexes, composite-index, multi-column, skip-scan, sort-order, query-optimization
 ---
 

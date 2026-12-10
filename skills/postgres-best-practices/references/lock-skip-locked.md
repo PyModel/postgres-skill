@@ -1,7 +1,6 @@
 ---
 title: Use SKIP LOCKED for Non-Blocking Job Queues
 impact: MEDIUM-HIGH
-impactDescription: 10x+ worker throughput without lock contention or double-claimed jobs
 tags: skip-locked, queue, workers, concurrency, partial-index, autovacuum
 ---
 
@@ -69,8 +68,9 @@ WHERE id IN (
 RETURNING id, status, attempts;
 ```
 
-- Long jobs must **heartbeat** (`UPDATE jobs SET locked_until = now() + interval '5 minutes' WHERE id = $1 AND worker_id = $2`) or the sweeper hands them to a second worker.
-- Make completion conditional on ownership (`WHERE id = $1 AND worker_id = $2 AND status = 'processing'`); 0 rows means the lease was lost, so the job's side effects must be idempotent.
+- Long jobs must **heartbeat** (`UPDATE jobs SET locked_until = now() + interval '5 minutes' WHERE id = $1 AND worker_id = $2 AND attempts = $3 AND status = 'processing' AND locked_until > now()`) or the sweeper hands them to a second worker.
+- Make completion conditional on ownership (`WHERE id = $1 AND worker_id = $2 AND attempts = $3 AND status = 'processing' AND locked_until > now()`); 0 rows means the lease was lost, so the job's side effects must be idempotent.
+- Return and retain the incremented attempts value as the claim token. Never reset it on requeue. A stale attempt may finish after the same worker ID reclaimed the job. See external-effects.md for provider reconciliation.
 - Cap `attempts` and move poison jobs to `failed` (or a dead-letter table) instead of retrying forever.
 
 ### Waking Workers: `LISTEN/NOTIFY` vs Polling
