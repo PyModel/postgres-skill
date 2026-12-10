@@ -84,6 +84,8 @@ Special cases:
 
 Volatile default on a big table: add the column nullable with no default, `SET DEFAULT` for new rows, backfill in batches, then add `NOT NULL` (below).
 
+Use a separate transaction for each validation, with its own lock wait and a scan budget sized for the table. The examples allow 15 minutes for the scan. With Goose, put the validation and both `SET LOCAL` statements in a separate ordinary Up migration and let Goose supply its transaction boundaries.
+
 #### `NOT NULL` without a blocking scan
 
 Never put `ADD ... NOT VALID` and `VALIDATE CONSTRAINT` in the same transaction (or a runner's file-wide transaction): the `ACCESS EXCLUSIVE` from the `ADD` is then held through the whole validation scan.
@@ -95,7 +97,11 @@ SET LOCAL lock_timeout = '2s';
 ALTER TABLE orders ADD CONSTRAINT orders_email_not_null NOT NULL email NOT VALID;
 COMMIT;
 -- Separate transaction: scans under SHARE UPDATE EXCLUSIVE, writes keep flowing
+BEGIN;
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '15min';
 ALTER TABLE orders VALIDATE CONSTRAINT orders_email_not_null;
+COMMIT;
 
 -- PG 15-17: CHECK workaround (SET NOT NULL skips its scan when a valid CHECK proves it)
 BEGIN;
@@ -103,7 +109,11 @@ SET LOCAL lock_timeout = '2s';
 ALTER TABLE orders ADD CONSTRAINT orders_email_nn_chk CHECK (email IS NOT NULL) NOT VALID;
 COMMIT;
 
+BEGIN;
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '15min';
 ALTER TABLE orders VALIDATE CONSTRAINT orders_email_nn_chk;
+COMMIT;
 
 BEGIN;
 SET LOCAL lock_timeout = '2s';
@@ -139,8 +149,17 @@ ALTER TABLE orders
   FOREIGN KEY (customer_id) REFERENCES customers (id) NOT VALID;
 COMMIT;
 
--- Separate transaction: SHARE UPDATE EXCLUSIVE on orders, ROW SHARE on customers
+```
+
+Validate in a separate transaction. This takes SHARE UPDATE EXCLUSIVE on orders and ROW SHARE on customers.
+
+<!-- recipe: validate-fk -->
+```sql
+BEGIN;
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '15min';
 ALTER TABLE orders VALIDATE CONSTRAINT orders_customer_fk;
+COMMIT;
 ```
 
 ### 5. Expand-and-Contract for Breaking Changes

@@ -48,9 +48,9 @@ COMMIT;
 Prefer role-level defaults so every transaction is covered (`conn-idle-timeout.md`):
 
 ```sql
-ALTER ROLE app_runtime SET lock_timeout = '2s';
-ALTER ROLE app_runtime SET statement_timeout = '15s';
-ALTER ROLE app_runtime SET transaction_timeout = '30s';   -- PG 17+
+ALTER ROLE app_login IN DATABASE mydb SET lock_timeout = '2s';
+ALTER ROLE app_login IN DATABASE mydb SET statement_timeout = '15s';
+ALTER ROLE app_login IN DATABASE mydb SET transaction_timeout = '30s';   -- PG 17+
 ```
 
 Override per transaction with `SET LOCAL`, which only works **inside** an explicit transaction block (outside one it emits a WARNING and does nothing):

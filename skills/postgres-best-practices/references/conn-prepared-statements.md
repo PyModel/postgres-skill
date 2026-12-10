@@ -51,7 +51,7 @@ SELECT * FROM orders WHERE tenant_id = $1 AND status = $2;
 COMMIT;
 
 -- Or make it the default for a role whose queries are skew-sensitive (applies to new sessions):
-ALTER ROLE app_runtime SET plan_cache_mode = force_custom_plan;
+ALTER ROLE app_login IN DATABASE mydb SET plan_cache_mode = force_custom_plan;
 ```
 
 `SET LOCAL` is pooler-safe; a plain session `SET` leaks to the next client under transaction pooling (`conn-pooling.md`). `force_custom_plan` re-plans on every execution, so measure planning time (`EXPLAIN (ANALYZE)` "Planning Time") before applying it role-wide; `force_generic_plan` is the opposite trade-off for cheap, non-skewed hot queries.

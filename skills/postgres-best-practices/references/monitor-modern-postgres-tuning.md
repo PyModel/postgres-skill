@@ -32,7 +32,7 @@ SHOW io_combine_limit; -- default 128kB
 ### 2. JIT Compilation Default Flipped in PG 19
 
 - **PG 15–18:** `jit = on` by default. Cost-based triggers often fire on medium OLTP or partitioned queries, adding 50–300 ms of LLVM compile overhead for zero gain. Set `jit = off` for OLTP workloads unless benchmarked.
-- **PG 19+:** **`jit = off` by default**. Heavy analytical/OLAP aggregations that used to benefit from JIT must now opt in (`ALTER ROLE analytics_ro SET jit = on;`).
+- **PG 19+:** **`jit = off` by default**. Heavy analytical/OLAP aggregations that used to benefit from JIT must now opt in (`ALTER ROLE analytics_login IN DATABASE mydb SET jit = on;`).
 
 ### 3. WAL and Durability
 

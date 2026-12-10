@@ -50,9 +50,11 @@ def login(db):
 
 def login_path(db, recipe):
     login(db)
+    db.sql("CREATE SCHEMA app; CREATE TABLE app.path_probe(id int); GRANT USAGE ON SCHEMA app TO app_runtime;")
     db.sql(recipe)
-    equal(db.sql("SELECT current_user, current_setting('search_path');", user='app_login'),
-          'app_login|pg_catalog, app, pg_temp')
+    equal(db.sql("""SELECT session_user, current_setting('search_path'),
+                        to_regclass('path_probe') = 'app.path_probe'::regclass;""",
+                 user='app_login', pgoptions=''), 'app_login|pg_catalog, app, pg_temp|t')
 
 
 def team_policy(db, recipe):
@@ -88,10 +90,14 @@ def duplicate_index(db, recipe):
     db.sql("""CREATE TABLE audit_idx(v int); CREATE INDEX plain_a ON audit_idx(v);
         CREATE INDEX plain_b ON audit_idx(v); CREATE UNIQUE INDEX distinct_v ON audit_idx(v);
         CREATE UNIQUE INDEX null_v ON audit_idx(v) NULLS NOT DISTINCT;""")
+    db.sql('ALTER TABLE audit_idx ADD PRIMARY KEY (v);')
     rows = [r for r in db.sql(recipe).splitlines() if r.startswith('audit_idx|')]
-    equal(len(rows), 1)
-    equal(all(i in rows[0] for i in ('plain_a', 'plain_b')), True)
-    equal(any(i in rows[0] for i in ('distinct_v', 'null_v')), False)
+    equal(len(rows), 2)
+    plain = next(row for row in rows if 'plain_a' in row)
+    owned = next(row for row in rows if 'audit_idx_pkey (constraint=audit_idx_pkey,' in row)
+    equal('plain_b' in plain and 'distinct_v' not in plain, True)
+    equal('distinct_v' in owned and 'plain_b' not in owned, True)
+    equal(any('null_v' in row for row in rows), False)
 
 
 def fk_index(db, recipe):
@@ -266,8 +272,92 @@ def snapshot_handoff(db, recipe):
     equal(db.sql('SELECT * FROM seed_orders ORDER BY id;', database='seed_target'), expected)
 
 
+def login_timeouts(db, recipe):
+    login(db)
+    db.sql("""CREATE ROLE deploy_login LOGIN; CREATE ROLE analytics_login LOGIN;
+        ALTER ROLE deploy_login SET statement_timeout = '9s';""")
+    db.sql(recipe)
+    query = """SELECT session_user, current_database(), current_setting('statement_timeout'),
+        current_setting('lock_timeout'), current_setting('idle_in_transaction_session_timeout'),
+        current_setting('idle_session_timeout');"""
+    for user, settings in [('app_login', '15s|3s|30s|0'), ('deploy_login', '0|2s|5min|0'),
+                           ('analytics_login', '0|0|0|30min')]:
+        equal(db.sql(query, user=user, pgoptions=''), f'{user}|mydb|{settings}')
+        control = '9s|0|0|0' if user == 'deploy_login' else '0|0|0|0'
+        equal(db.sql(query, user=user, database='postgres', pgoptions=''), f'{user}|postgres|{control}')
+
+
+def runtime_transaction_timeout(db, recipe):
+    login(db)
+    db.sql(recipe)
+    equal(db.sql('SHOW transaction_timeout;', user='app_login', pgoptions=''), '1min')
+
+
+def validate_fk(db, recipe):
+    name = 'validation_target'
+    db.sql('CREATE DATABASE ' + name)
+    db.sql("""CREATE TABLE customers(id int PRIMARY KEY); CREATE TABLE orders(customer_id int);
+        ALTER TABLE orders ADD CONSTRAINT orders_customer_fk FOREIGN KEY(customer_id)
+        REFERENCES customers(id) NOT VALID;""", database=name)
+    state = "SELECT convalidated FROM pg_constraint WHERE conname='orders_customer_fk';"
+    with subprocess.Popen(db.psql(database=name), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True) as holder:
+        try:
+            holder.stdin.write('BEGIN; LOCK orders IN SHARE UPDATE EXCLUSIVE MODE;\n\\echo locked\n')
+            holder.stdin.flush()
+            equal(holder.stdout.readline().strip(), 'locked')
+            db.sql(recipe, database=name, error='55P03', pgoptions='')
+        finally:
+            holder.communicate('ROLLBACK;\n', timeout=5)
+    equal(db.sql(state, database=name), 'f')
+    db.sql(recipe, database=name, pgoptions='')
+    equal(db.sql(state, database=name), 't')
+
+
+def detach(db, recipe, with_default):
+    name = 'detach_default' if with_default else 'detach_concurrent'
+    db.sql('CREATE DATABASE ' + name)
+    db.sql("""CREATE TABLE events(id int) PARTITION BY LIST(id);
+        CREATE TABLE events_2026_03 PARTITION OF events FOR VALUES IN (1);
+        INSERT INTO events VALUES (1);""", database=name)
+    if with_default:
+        db.sql('CREATE TABLE remainder PARTITION OF events DEFAULT;', database=name)
+    db.sql(recipe, database=name, pgoptions='')
+    equal(db.sql("""SELECT EXISTS(SELECT FROM pg_inherits WHERE inhrelid='events_2026_03'::regclass),
+        (SELECT count(*) FROM events_2026_03), (SELECT count(*) FROM events);""", database=name), 'f|1|0')
+
+
+def detach_concurrent(db, recipe):
+    detach(db, recipe, False)
+
+
+def detach_with_default(db, recipe):
+    detach(db, recipe, True)
+
+
+def restore_fk_integrity(db, recipe):
+    db.sql('CREATE DATABASE fk_source;')
+    db.sql('CREATE DATABASE fk_target;')
+    db.sql("""CREATE SCHEMA billing; CREATE TABLE billing.invoices(customer_id int);
+        INSERT INTO billing.invoices VALUES (1),(NULL),(2);""", database='fk_source')
+    db.sql("""CREATE SCHEMA billing; CREATE TABLE billing.customers(id int PRIMARY KEY);
+        CREATE TABLE billing.invoices(customer_id int REFERENCES billing.customers);
+        INSERT INTO billing.customers VALUES (1);""", database='fk_target')
+    base = ['docker', 'exec', '-e', 'PGUSER=postgres', '-w', '/tmp', db.container]
+    subprocess.run(base + ['pg_dump', '-Fc', '-a', '-t', 'billing.invoices', '-f', 'fk.dump', 'fk_source'],
+                   check=True, timeout=20)
+    subprocess.run(base + ['pg_restore', '--exit-on-error', '--disable-triggers', '--data-only',
+                           '-d', 'fk_target', 'fk.dump'], check=True, timeout=20)
+    equal(db.sql("SELECT convalidated FROM pg_constraint WHERE conrelid='billing.invoices'::regclass AND contype='f';",
+                 database='fk_target'), 't')
+    db.sql(recipe, database='fk_target', error='23503')
+    db.sql('INSERT INTO billing.customers VALUES(2);', database='fk_target')
+    db.sql(recipe, database='fk_target')
+
+
 CASES = {fn.__name__.replace('_', '-'): fn for fn in (
     purge, unique_email, login_path, team_policy, message_union, duplicate_index,
     fk_index, backfill, lookup_race, merge_race, goose_history, selective_restore,
-    slot_readiness, sequence_handoff, snapshot_handoff
+    slot_readiness, sequence_handoff, snapshot_handoff, login_timeouts, runtime_transaction_timeout,
+    validate_fk, detach_concurrent, detach_with_default, restore_fk_integrity
 )}

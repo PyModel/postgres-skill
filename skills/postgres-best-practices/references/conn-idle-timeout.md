@@ -22,33 +22,41 @@ WHERE state = 'idle in transaction'
 ORDER BY xact_age DESC;
 ```
 
-**Correct (layered timeouts scoped to workload roles):**
+Apply defaults to the PostgreSQL login that opens each backend in the target database. Here `app_login` serves pooled requests, `deploy_login` assumes the migration role after login, and `analytics_login` connects directly with analytics privileges. Substitute the actual backend login when a pooler forces a shared user. Separate backend identities are needed for workloads with different login defaults.
+
+<!-- recipe: login-timeouts -->
 
 ```sql
--- Scope strictly to OLTP app roles so migrations/backups aren't killed prematurely
-ALTER ROLE app_runtime SET statement_timeout = '15s';
-ALTER ROLE app_runtime SET lock_timeout = '3s';
-ALTER ROLE app_runtime SET idle_in_transaction_session_timeout = '30s';
--- No idle_session_timeout here: app_runtime connects through a pooler (see below).
-
--- PostgreSQL 17+: caps total wall-clock transaction duration (even when actively running queries!)
-ALTER ROLE app_runtime SET transaction_timeout = '60s';
+-- Runtime login
+ALTER ROLE app_login IN DATABASE mydb SET statement_timeout = '15s';
+ALTER ROLE app_login IN DATABASE mydb SET lock_timeout = '3s';
+ALTER ROLE app_login IN DATABASE mydb SET idle_in_transaction_session_timeout = '30s';
+-- Let the pooler retire idle app_login sessions.
 
 -- Give batch/migration roles their own explicit limits
-ALTER ROLE app_migrator SET statement_timeout = '0';
-ALTER ROLE app_migrator SET lock_timeout = '2s';
-ALTER ROLE app_migrator SET idle_in_transaction_session_timeout = '5min';
+ALTER ROLE deploy_login IN DATABASE mydb SET statement_timeout = '0';
+ALTER ROLE deploy_login IN DATABASE mydb SET lock_timeout = '2s';
+ALTER ROLE deploy_login IN DATABASE mydb SET idle_in_transaction_session_timeout = '5min';
 
 -- idle_session_timeout ONLY for roles that connect directly (humans, ad-hoc tools)
-ALTER ROLE analytics_ro SET idle_session_timeout = '30min';
+ALTER ROLE analytics_login IN DATABASE mydb SET idle_session_timeout = '30min';
 ```
+
+PostgreSQL 17 and later also support a cap on total transaction duration.
+
+<!-- recipe: runtime-transaction-timeout -->
+```sql
+ALTER ROLE app_login IN DATABASE mydb SET transaction_timeout = '60s';
+```
+
+Recycle existing server connections. Through each actual client route, start a new transaction and verify `session_user`, `current_database()` and the effective values with `SHOW`. A new client can reuse an old backend in transaction pooling. Check after recycling every backend and without client startup options overriding these settings.
 
 ### `idle_session_timeout`: Direct-Connect Roles Only
 
 `idle_session_timeout` (PG 14+) terminates a session idle *outside* a transaction. The docs warn against enforcing it on connections made through pooling software or middleware, which may not react well to unexpected connection closure: a client routed to a server connection that Postgres already closed can get an error mid-request. An idle session with no open transaction costs little (memory, a connection slot), so:
 
-- **Pooled roles (`app_runtime`):** leave `idle_session_timeout = 0`; let the pooler retire idle server connections (`server_idle_timeout` in PgBouncer).
-- **Direct-connect roles** (psql users, BI tools, `analytics_ro`, `app_readonly` when not pooled): set it per role to reclaim forgotten sessions.
+- **Pooled logins (`app_login`):** leave `idle_session_timeout = 0`; let the pooler retire idle server connections (`server_idle_timeout` in PgBouncer).
+- **Direct-connect roles** (psql users, BI tools, `analytics_login` when not pooled): set it per role to reclaim forgotten sessions.
 - Never set it cluster-wide in `postgresql.conf` if any pooler connects to the cluster.
 
 ### Inspect Long-Running & Stale Connections

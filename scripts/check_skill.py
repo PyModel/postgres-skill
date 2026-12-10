@@ -13,6 +13,10 @@ MAX_LINES = 1000
 CHECK_EXTS = {'.py', '.sh', '.mjs', '.js', '.ts', '.md', '.go', '.sql'}
 SKIP_DIRS = {'.git', 'node_modules', '__pycache__', '.pytest_cache'}
 SQL_FENCE_RE = re.compile(r'```sql\n(.*?)```', re.S)
+GROUP_ROLE_DEFAULT_RE = re.compile(
+    r'\bALTER\s+ROLE\s+"?(?:app_runtime|app_migrator|app_readonly|analytics_ro)"?'
+    r'\s+(?:IN\s+DATABASE\s+(?:"[^"]+"|[\w$]+)\s+)?SET\b', re.I,
+)
 REF_LINK_RE = re.compile(r'\b((?:references/)?[a-z0-9-]+\.md)\b')
 
 
@@ -95,6 +99,9 @@ def strip_sql_comments(sql):
 def check_sql_contract(path, text):
     errors = []
     rel = path.relative_to(ROOT)
+    for match in GROUP_ROLE_DEFAULT_RE.finditer(text):
+        line = text.count('\n', 0, match.start()) + 1
+        errors.append(f'SQL CONTRACT ({rel}:{line}): set session defaults on the connecting LOGIN role')
     for idx, raw_block in enumerate(SQL_FENCE_RE.findall(text), 1):
         code = strip_sql_comments(raw_block)
         # Check SET LOCAL is inside BEGIN..COMMIT or DO $$ (ignore "Incorrect" anti-pattern blocks? No, even safe blocks)

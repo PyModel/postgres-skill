@@ -54,6 +54,6 @@ FROM pg_stat_database
 WHERE datname = current_database();
 ```
 
-Note that `work_mem` and `temp_buffers` are **not** fixed per-backend baseline allocations: `work_mem` can be claimed multiple times per query (one per sort/hash node × parallel workers × `hash_mem_multiplier`), whereas `temp_buffers` is allocated lazily only when a session creates temporary tables. Raise global `work_mem` only after fixing missing indexes and unnecessary sorts, and prefer per-role (`ALTER ROLE analytics_ro SET work_mem = '64MB';`) or per-transaction `SET LOCAL work_mem` overrides for OLAP queries.
+Note that `work_mem` and `temp_buffers` are **not** fixed per-backend baseline allocations: `work_mem` can be claimed multiple times per query (one per sort/hash node × parallel workers × `hash_mem_multiplier`), whereas `temp_buffers` is allocated lazily only when a session creates temporary tables. Raise global `work_mem` only after fixing missing indexes and unnecessary sorts, and prefer per-role (`ALTER ROLE analytics_login IN DATABASE mydb SET work_mem = '64MB';`) or per-transaction `SET LOCAL work_mem` overrides for OLAP queries.
 
 Reference: [Connections and Authentication](https://www.postgresql.org/docs/current/runtime-config-connection.html), [Resource Consumption](https://www.postgresql.org/docs/current/runtime-config-resource.html)

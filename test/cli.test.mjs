@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,20 +11,11 @@ const ROOT = path.resolve(__dirname, '..');
 const CLI = path.join(ROOT, 'bin', 'postgres-skill.mjs');
 
 function runCli(args, env = {}, cwd = ROOT) {
-  try {
-    const stdout = execFileSync(process.execPath, [CLI, ...args], {
-      cwd,
-      env: { ...process.env, ...env },
-      encoding: 'utf8',
-    });
-    return { status: 0, stdout, stderr: '' };
-  } catch (err) {
-    return {
-      status: err.status ?? 1,
-      stdout: err.stdout?.toString() ?? '',
-      stderr: err.stderr?.toString() ?? '',
-    };
-  }
+  const result = spawnSync(process.execPath, [CLI, ...args], {
+    cwd, env: { ...process.env, ...env }, encoding: 'utf8',
+  });
+  if (result.error) throw result.error;
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
 test('list reports postgres-best-practices metadata with the packaged references and --help prints skills.sh usage', () => {
@@ -248,4 +239,60 @@ test('uninstall preserves the source directory when the entire skills shelf is l
   execFileSync(process.execPath, [cli, 'uninstall'], args);
   assert.equal(fs.existsSync(path.join(copy, 'skills/postgres-best-practices/SKILL.md')), true);
   assert.deepEqual(fs.readdirSync(path.join(root, '.codex/skills')), []);
+});
+
+test('an explicitly empty agent selection cannot widen uninstall scope', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pg-skill-filter-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const cli = (...args) => runCli(args, { HOME: home });
+  assert.equal(cli('install', '-a', 'codex,cursor').status, 0);
+  for (const value of [' ', ',,']) {
+    for (const mode of [[], ['--dry-run']]) {
+      const result = cli('uninstall', ...mode, '--agent', value);
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /agent/i);
+      assert.doesNotMatch(result.stdout, /unlink|remove/);
+      assert.equal(cli('check', '--strict', '-a', 'codex,cursor').status, 0);
+    }
+  }
+});
+
+test('update checks managed legacy removals before publishing and reports late cleanup failures', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pg-skill-legacy-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const cli = (args, env = {}) => runCli(args, { HOME: home, ...env });
+  const name = 'postgres-best-practices';
+  const legacy = path.join(home, '.gemini/antigravity/skills');
+  const link = path.join(legacy, name);
+  const dest = path.join(home, '.agents/skills', name);
+  const installed = path.join(dest, 'SKILL.md');
+  assert.equal(cli(['install', '-a', 'antigravity']).status, 0);
+  fs.appendFileSync(installed, '\nkeep until preflight succeeds\n');
+  const before = fs.readFileSync(installed);
+  fs.mkdirSync(legacy, { recursive: true });
+  fs.symlinkSync(path.relative(legacy, dest), link);
+  // Inject the same permission error before or after publication, including on root CI.
+  const hook = path.join(home, 'deny-legacy.cjs');
+  fs.writeFileSync(hook, `
+    const fs = require('node:fs');
+    const op = process.env.FAIL_AT;
+    const original = fs[op];
+    fs[op] = function (p, ...args) {
+      if (p === process.env.DENIED_PATH) throw Object.assign(new Error('read-only legacy directory'), { code: 'EACCES' });
+      return original.call(this, p, ...args);
+    };
+  `);
+  const update = ['update', '-a', 'antigravity', '--replace'];
+  const deny = (op, denied) => cli(update, { NODE_OPTIONS: '--require=' + JSON.stringify(hook), FAIL_AT: op, DENIED_PATH: denied });
+  assert.notEqual(deny('accessSync', legacy).status, 0);
+  assert.deepEqual(fs.readFileSync(installed), before);
+  assert.equal(fs.readdirSync(path.join(home, '.agents')).some(p => p.startsWith('.postgres-skill-previous-')), false);
+  const late = deny('unlinkSync', link);
+  assert.equal(late.status, 0);
+  assert.match(late.stderr, /legacy cleanup pending/);
+  assert.ok(late.stderr.includes(link));
+  assert.ok(fs.lstatSync(link).isSymbolicLink());
+  assert.equal(cli(['check', '--strict', '-a', 'antigravity']).status, 0);
+  assert.equal(cli(update).status, 0);
+  assert.equal(fs.existsSync(link), false);
 });

@@ -91,7 +91,11 @@ ALTER TABLE events_2026_03 ADD CONSTRAINT events_2026_03_bound CHECK (
   AND created_at >= '2026-03-01 00:00:00+00' AND created_at < '2026-04-01 00:00:00+00'
 ) NOT VALID;
 COMMIT;
-ALTER TABLE events_2026_03 VALIDATE CONSTRAINT events_2026_03_bound;   -- separate tx
+BEGIN;
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '15min';
+ALTER TABLE events_2026_03 VALIDATE CONSTRAINT events_2026_03_bound;
+COMMIT;
 
 -- 4. Attach: SHARE UPDATE EXCLUSIVE on the parent, reads and writes keep flowing
 BEGIN;
@@ -107,7 +111,27 @@ ALTER TABLE events_2026_03 DROP CONSTRAINT events_2026_03_bound;
 COMMIT;
 ```
 
-Rollback: `ALTER TABLE events DETACH PARTITION events_2026_03 CONCURRENTLY;` (section 4). If the parent has a DEFAULT partition, the DEFAULT is also scanned under `ACCESS EXCLUSIVE` unless it has a `CHECK` excluding the new range: one more reason to avoid DEFAULT partitions on hot tables.
+When attaching to a parent with a DEFAULT partition, a validated CHECK excluding the new range can spare the DEFAULT partition a scan under `ACCESS EXCLUSIVE`.
+
+**Rollback without a DEFAULT partition.** Use a dedicated session outside a transaction block. Set session timeouts there, then close the connection. If detach is interrupted, inspect the pending state before using `FINALIZE` (section 4).
+
+<!-- recipe: detach-concurrent -->
+```sql
+SET lock_timeout = '2s';
+SET statement_timeout = '15min';
+ALTER TABLE events DETACH PARTITION events_2026_03 CONCURRENTLY;
+```
+
+**Rollback with a DEFAULT partition.** Schedule the stronger `ACCESS EXCLUSIVE` lock on the parent. If the lock budget expires, roll back and retry when traffic permits.
+
+<!-- recipe: detach-with-default -->
+```sql
+BEGIN;
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '15min';
+ALTER TABLE events DETACH PARTITION events_2026_03;
+COMMIT;
+```
 
 ### 3. Indexes on Partitioned Parents
 

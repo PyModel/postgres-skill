@@ -110,7 +110,7 @@
     "shape": "plain, primary, unique and NULLS NOT DISTINCT indexes",
     "transaction": "catalog read",
     "prerequisites": "isolated fixture described by shape",
-    "outcome": "only equivalent plain indexes grouped",
+    "outcome": "ordinary pair and matching unique pair reported separately, primary constraint identified, different NULL semantics excluded",
     "verify": "python3 scripts/test_recipes.py --major 18 --case duplicate-index"
   },
   {
@@ -293,7 +293,7 @@
     "shape": "fenced target and keyed published seed table",
     "transaction": "persistent replication connection across snapshot dump",
     "prerequisites": "isolated server with wal_level=logical",
-    "outcome": "updates before and after subscription attach arrive exactly once by key",
+    "outcome": "restored snapshot contains the original rows; retained update and delete plus a post-attach barrier row converge to publisher contents",
     "verify": "python3 scripts/test_recipes.py --major 18 --case snapshot-handoff"
   },
   {
@@ -331,5 +331,117 @@
     "prerequisites": "isolated server with wal_level=logical",
     "outcome": "missing slot reported",
     "verify": "python3 scripts/test_recipes.py --major 18 --case slot-readiness"
+  },
+  {
+    "id": "login-timeouts",
+    "source": "conn-idle-timeout.md#login-timeouts",
+    "kind": "positive",
+    "majors": [
+      15,
+      16,
+      17,
+      18,
+      19
+    ],
+    "extensions": [],
+    "role": "administrator then runtime, deployment and analytics logins",
+    "shape": "three logins in mydb and a control database",
+    "transaction": "fresh connections without startup overrides",
+    "prerequisites": "isolated fixture described by shape",
+    "outcome": "each login observes its workload budget only in mydb",
+    "verify": "python3 scripts/test_recipes.py --major 18 --case login-timeouts"
+  },
+  {
+    "id": "runtime-transaction-timeout",
+    "source": "conn-idle-timeout.md#runtime-transaction-timeout",
+    "kind": "positive",
+    "majors": [
+      17,
+      18,
+      19
+    ],
+    "extensions": [],
+    "role": "administrator then app_login",
+    "shape": "runtime login in mydb",
+    "transaction": "fresh connection",
+    "prerequisites": "isolated fixture described by shape",
+    "outcome": "runtime login observes 60-second total transaction budget",
+    "verify": "python3 scripts/test_recipes.py --major 18 --case runtime-transaction-timeout"
+  },
+  {
+    "id": "validate-fk",
+    "source": "schema-zero-downtime-migrations.md#validate-fk",
+    "kind": "positive",
+    "majors": [
+      15,
+      16,
+      17,
+      18,
+      19
+    ],
+    "extensions": [],
+    "role": "fixture owner and competing session",
+    "shape": "orders with an unvalidated FK to customers",
+    "transaction": "bounded validation transaction",
+    "prerequisites": "isolated fixture described by shape",
+    "outcome": "conflicting lock yields 55P03 and leaves FK unvalidated; retry validates",
+    "verify": "python3 scripts/test_recipes.py --major 18 --case validate-fk"
+  },
+  {
+    "id": "detach-concurrent",
+    "source": "schema-partitioning.md#detach-concurrent",
+    "kind": "positive",
+    "majors": [
+      15,
+      16,
+      17,
+      18,
+      19
+    ],
+    "extensions": [],
+    "role": "partition owner",
+    "shape": "one populated leaf without a DEFAULT sibling",
+    "transaction": "dedicated session, top-level concurrent detach",
+    "prerequisites": "isolated fixture described by shape",
+    "outcome": "leaf detached and data retained",
+    "verify": "python3 scripts/test_recipes.py --major 18 --case detach-concurrent"
+  },
+  {
+    "id": "detach-with-default",
+    "source": "schema-partitioning.md#detach-with-default",
+    "kind": "positive",
+    "majors": [
+      15,
+      16,
+      17,
+      18,
+      19
+    ],
+    "extensions": [],
+    "role": "partition owner",
+    "shape": "one populated leaf and a DEFAULT sibling",
+    "transaction": "bounded ordinary transaction",
+    "prerequisites": "isolated fixture described by shape",
+    "outcome": "leaf detached and data retained",
+    "verify": "python3 scripts/test_recipes.py --major 18 --case detach-with-default"
+  },
+  {
+    "id": "restore-fk-integrity",
+    "source": "ops-backup-pitr.md#restore-fk-integrity",
+    "kind": "positive",
+    "majors": [
+      15,
+      16,
+      17,
+      18,
+      19
+    ],
+    "extensions": [],
+    "role": "restore administrator with full row visibility",
+    "shape": "nullable invoice FK after data-only archive restore",
+    "transaction": "writers fenced through reconciliation",
+    "prerequisites": "isolated fixture described by shape",
+    "outcome": "historical orphan rejected and repaired data including a NULL reference accepted",
+    "verify": "python3 scripts/test_recipes.py --major 18 --case restore-fk-integrity"
   }
 ]

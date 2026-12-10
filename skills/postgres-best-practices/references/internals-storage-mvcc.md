@@ -55,7 +55,7 @@ SET search_path = app, pg_temp
 AS $$ DELETE FROM app.users WHERE id = p_id $$;
 ```
 
-PG 15+ no longer grants `CREATE` on `public` to `PUBLIC`. Keep it that way, and pin roles with `ALTER ROLE app_runtime SET search_path = app` (`security-privileges.md`).
+PG 15+ no longer grants `CREATE` on `public` to `PUBLIC`. Keep it that way, and set the login’s trusted search path with `ALTER ROLE app_login IN DATABASE mydb SET search_path = pg_catalog, app, pg_temp` (`security-privileges.md`).
 
 **Tablespaces:** on cloud block storage they rarely help, because every volume has the same performance. They also complicate backups, replicas, and restores. Use them only for genuinely different hardware tiers.
 

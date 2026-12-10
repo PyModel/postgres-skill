@@ -58,8 +58,9 @@ class Cluster:
                 'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-v', 'VERBOSITY=verbose',
                 '-h', '127.0.0.1', '-U', user, '-d', database]
 
-    def sql(self, query, *, user='postgres', database='mydb', error=None):
-        result = run(self.psql(user, database), input=query)
+    def sql(self, query, *, user='postgres', database='mydb', error=None, pgoptions=None):
+        env = None if pgoptions is None else {**os.environ, 'PGOPTIONS': pgoptions}
+        result = run(self.psql(user, database), input=query, env=env)
         if error:
             if not result.returncode or error not in result.stderr:
                 raise RuntimeError(f'expected {error}: {result.stdout} {result.stderr}')

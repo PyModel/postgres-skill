@@ -167,8 +167,9 @@ function parseArgs(args) {
     else if (a === '--skills-sh') opts.skillsSh = true;
     else if (a === '-a' || a === '--agent') {
       const val = args[++i];
-      if (!val) { console.error('ERROR: Missing value for --agent'); process.exit(1); }
-      opts.agents.push(...val.split(',').map((s) => s.trim()).filter(Boolean));
+      const names = (val ?? '').split(',').map(name => name.trim()).filter(Boolean);
+      if (!names.length) { console.error('ERROR: Expected at least one name for --agent'); process.exit(1); }
+      opts.agents.push(...names);
     } else if (a === '-h' || a === '--help') {
       printHelp();
       process.exit(0);
@@ -242,7 +243,11 @@ function preflight(opts, target, digest) {
       throw new Error(`Agent path ${status}: ${path.join(dir, SKILL_NAME)}`);
     }
   }
-  return state;
+  const activeDirs = new Set([...target.dirs.values()].map(safeRealpath));
+  const legacyRemovals = target.legacyDirs.filter(dir =>
+    !activeDirs.has(safeRealpath(dir)) && linkState(dir, target.dest) === 'linked');
+  for (const dir of legacyRemovals) checkParents(dir, true);
+  return { state, legacyRemovals };
 }
 
 function withLock(manager, fn) {
@@ -295,7 +300,7 @@ function install(opts) {
   const digest = sha256Tree(SKILL_SRC);
   const plan = () => preflight(opts, target, digest);
   const write = () => {
-    const state = plan();
+    const { state, legacyRemovals } = plan();
     const replace = state !== 'source' && (state !== 'ok' || opts.symlinkSource);
     const status = replace ? (state === 'absent' ? 'installed' : 'updated') : 'up-to-date';
     if (replace && !opts.dryRun) replaceCanonical(target, opts, skill, digest, state);
@@ -311,9 +316,12 @@ function install(opts) {
       if (current === 'wrong-target' && opts.force) fs.unlinkSync(link);
       fs.symlinkSync(relative, link);
     }
-    const activeDirs = new Set([...target.dirs.values()].map(safeRealpath));
-    for (const dir of target.legacyDirs) {
-      if (!activeDirs.has(safeRealpath(dir))) unlinkManaged(dir, target.dest, opts.dryRun);
+    for (const dir of legacyRemovals) {
+      try {
+        unlinkManaged(dir, target.dest, opts.dryRun);
+      } catch (error) {
+        console.warn(`Skill ${status}; legacy cleanup pending for ${path.join(dir, SKILL_NAME)}: ${error.message}. Rerun update after resolving the error.`);
+      }
     }
   };
   if (opts.dryRun) return write();

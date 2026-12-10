@@ -95,7 +95,7 @@ Wait events `LWLock:SubtransSLRU` / `LWLock:SubtransBuffer` in `pg_stat_activity
 
 - `statement_timeout` bounds a single SQL statement.
 - `idle_in_transaction_session_timeout` bounds idle pauses inside a transaction.
-- **`transaction_timeout` (PG 17+)** bounds the **total wall-clock lifetime** of any transaction — even if the client keeps sending fast statements in a loop. Set it conservatively on OLTP roles (`ALTER ROLE app_runtime SET transaction_timeout = '30s';`) while allowing higher values on batch/migration roles (`app_migrator`), and see `conn-idle-timeout.md` for the full layered set.
+- **`transaction_timeout` (PG 17+)** bounds the **total wall-clock lifetime** of any transaction — even if the client keeps sending fast statements in a loop. Set it conservatively on OLTP roles (`ALTER ROLE app_login IN DATABASE mydb SET transaction_timeout = '30s';`) while allowing higher values on the migration login (`deploy_login`), and see `conn-idle-timeout.md` for the full layered set.
 
 Full table/row lock conflict matrices, `NOWAIT`, optimistic `version` CAS, `READ ONLY DEFERRABLE` reports, and the blocking-tree query: `lock-modes-contention.md`.
 

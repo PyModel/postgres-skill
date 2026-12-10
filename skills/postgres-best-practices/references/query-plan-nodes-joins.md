@@ -120,11 +120,11 @@ Finalize Aggregate -> Gather -> Partial Aggregate -> Parallel Seq Scan
 - Knobs: `max_parallel_workers_per_gather` (default 2), `max_parallel_workers` (8), `max_worker_processes`, `min_parallel_table_scan_size` (8MB), `min_parallel_index_scan_size` (512kB), per-table `ALTER TABLE … SET (parallel_workers = n)`.
 - `launched < planned` means the worker pool is exhausted. Raise `max_parallel_workers` or reduce concurrency.
 - **Parallelism is blocked when** the query writes data or locks rows (`CREATE TABLE AS`/`SELECT INTO` excepted), calls any `PARALLEL UNSAFE` function (the default for user functions; mark safe ones `PARALLEL SAFE`), runs in a cursor or a PL/pgSQL `FOR` loop that can suspend, or is already inside a parallel worker.
-- OLTP rarely benefits, and many concurrent parallel queries multiply `work_mem` and CPU. Consider `max_parallel_workers_per_gather = 0` for the `app_runtime` role and enable it for `analytics_ro`.
+- OLTP rarely benefits, and many concurrent parallel queries multiply `work_mem` and CPU. Consider `max_parallel_workers_per_gather = 0` for the application login and enable parallel workers for the analytics login.
 
 ```sql
-ALTER ROLE app_runtime  SET max_parallel_workers_per_gather = 0;
-ALTER ROLE analytics_ro SET max_parallel_workers_per_gather = 4;
+ALTER ROLE app_login IN DATABASE mydb SET max_parallel_workers_per_gather = 0;
+ALTER ROLE analytics_login IN DATABASE mydb SET max_parallel_workers_per_gather = 4;
 ```
 
 Reference: [Planner Cost Constants](https://www.postgresql.org/docs/current/runtime-config-query.html), [Statistics Used by the Planner](https://www.postgresql.org/docs/current/planner-stats.html), [Using EXPLAIN](https://www.postgresql.org/docs/current/using-explain.html), [Explicit JOIN Clauses](https://www.postgresql.org/docs/current/explicit-joins.html), [GEQO](https://www.postgresql.org/docs/current/geqo.html), [Parallel Query](https://www.postgresql.org/docs/current/parallel-query.html), [pg_stats](https://www.postgresql.org/docs/current/view-pg-stats.html)

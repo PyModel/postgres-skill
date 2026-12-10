@@ -71,7 +71,11 @@ ALTER TABLE public.orders
 COMMIT;
 
 -- Transaction 2 (separate!): scan existing rows without blocking writes
+BEGIN;
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '15min';
 ALTER TABLE public.orders VALIDATE CONSTRAINT orders_total_positive;
+COMMIT;
 -- Rollback: ALTER TABLE public.orders DROP CONSTRAINT IF EXISTS orders_total_positive;
 ```
 
@@ -85,7 +89,11 @@ ALTER TABLE public.orders
   ADD CONSTRAINT orders_email_not_null NOT NULL email NOT VALID;
 COMMIT;
 -- Separate transaction:
+BEGIN;
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '15min';
 ALTER TABLE public.orders VALIDATE CONSTRAINT orders_email_not_null;
+COMMIT;
 ```
 
 ```sql
@@ -95,7 +103,11 @@ SET LOCAL lock_timeout = '2s';
 ALTER TABLE public.orders ADD CONSTRAINT orders_email_nn CHECK (email IS NOT NULL) NOT VALID;
 COMMIT;
 
-ALTER TABLE public.orders VALIDATE CONSTRAINT orders_email_nn;   -- own transaction
+BEGIN;
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '15min';
+ALTER TABLE public.orders VALIDATE CONSTRAINT orders_email_nn;
+COMMIT;
 
 BEGIN;
 SET LOCAL lock_timeout = '2s';

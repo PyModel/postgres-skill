@@ -23,9 +23,28 @@ A backup strategy is a **restore** strategy: a base backup plus a continuous WAL
 | Tar | `-Ft` | No | Yes | Uncompressed archive; compatibility only |
 
 - **Globals + per-DB pattern:** `pg_dumpall --globals-only > globals.sql` (roles, tablespaces) paired with `pg_dump -Fc` or `-Fd -j N` per database.
-- **Inspect and restore safely:** `pg_restore --list backup.dump` inspects contents; `--clean --if-exists` drops objects before recreating; `--single-transaction -j 1` restores atomically (incompatible with `-j > 1`); `--disable-triggers` speeds data-only restores (requires superuser — validate constraints afterward).
+- **Inspect and restore safely:** `pg_restore --list backup.dump` inspects contents; `--clean --if-exists` drops objects before recreating; `--single-transaction -j 1` restores atomically (incompatible with `-j > 1`). Keep foreign-key triggers enabled for data-only restores and load referenced rows first.
 - **Selective restore (`-t`) caveat:** `pg_restore -t` does **not** automatically pull dependent types, sequences, constraints, or referenced tables. Use separate literal schema and table selectors. Precreate the schema and dependencies or select their entries from a reviewed TOC with `-L`. The table selector takes neither a qualified name nor pg_dump wildcard patterns.
 - **Optimizer statistics in dumps (PG 18+):** `pg_dump --statistics` preserves planner statistics to avoid a post-restore performance dip (`--statistics-only` / `--no-statistics` also available; PG 19 adds restorable extended stats).
+
+**If FK enforcement was bypassed during a restore**, keep writers fenced, confirm enforcement is active for future writes, and reconcile every affected FK against the restored rows before reopening. An already-validated FK keeps its catalog flag during trigger bypass. Repeating `VALIDATE CONSTRAINT` can succeed with orphans still present.
+
+For a nullable, single-column FK from `billing.invoices.customer_id` to `billing.customers.id`, the following gate fails on the first orphan. Run as a recovery role with complete visibility of both tables. For other FKs, use the actual columns, equality operators and NULL matching rules from their definitions, including composite keys and MATCH FULL. Keep the fence until every check passes and violations are reconciled.
+
+<!-- recipe: restore-fk-integrity -->
+```sql
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT FROM billing.invoices i
+    WHERE i.customer_id IS NOT NULL
+      AND NOT EXISTS (SELECT FROM billing.customers c WHERE c.id = i.customer_id)
+  ) THEN
+    RAISE EXCEPTION 'restore has invoices with missing customers' USING ERRCODE = '23503';
+  END IF;
+END
+$$;
+```
 
 <!-- recipe: selective-restore -->
 ```bash
